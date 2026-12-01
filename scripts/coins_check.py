@@ -106,18 +106,17 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
         except (TypeError, ValueError, AttributeError):
             pass
 
-    # 3. Local clock, last resort.
+    # 3. Local clock, last resort. Nothing follows this source, so every
+    #    unusable value returns here rather than falling out of the block.
     local_age = os.environ.get("COINS_LOCAL_AGE")
     if local_age:
         try:
             seconds = int(local_age)
-        except (ValueError, TypeError):
-            pass
-        else:
-            # Nothing follows this source, so a negative value simply leaves
-            # the chain to fall out as unreadable.
-            if seconds >= 0:
-                return seconds, "local_clock"
+        except (TypeError, ValueError):
+            return None, None
+        if seconds < 0:
+            return None, None  # negative local age is unusable, not fresh
+        return seconds, "local_clock"
 
     return None, None
 
