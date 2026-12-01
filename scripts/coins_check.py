@@ -16,9 +16,8 @@ Parsing order:
        local clock skew cannot affect the result
     3. local clock (COINS_LOCAL_AGE), last resort
     -> no usable timestamp -> exit 2
-    -> a negative delta from step 2 (the two server-side clocks disagree)
-       is unusable, not fresh; steps 1 and 3 merely skip on a negative value
-       and let the next source answer
+    -> a negative age from any source (including a negative delta in step 2,
+       where the two server-side clocks disagree) is unusable, not fresh
 
 JSON status vocabulary:
     fresh, stale, unreadable-timestamp, blocked, harness-error,
@@ -63,6 +62,17 @@ def fmt_duration(seconds: int) -> str:
     return f"{h}h {m}m {s}s"
 
 
+def _age(seconds, source):
+    """Return (seconds, source), or (None, None) when the age is negative.
+
+    A negative age cannot be stale-checked and would otherwise be reported
+    as fresh, so it is treated as an unusable timestamp instead.
+    """
+    if seconds < 0:
+        return None, None
+    return seconds, source
+
+
 def parse_age(server_age=None, db_updated_at=None, response_date=None):
     """
     Determine age in seconds using the parsing order above.
@@ -72,14 +82,9 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
     # 1. Server-reported age is authoritative.
     if server_age is not None:
         try:
-            seconds = int(server_age)
+            return _age(int(server_age), "server")
         except (ValueError, TypeError):
             pass
-        else:
-            # A negative age cannot be stale-checked. Skip this source and let
-            # a later one answer rather than discarding a good measurement.
-            if seconds >= 0:
-                return seconds, "server"
 
     # 2. DB updatedAt against the response Date header. Both timestamps come
     #    from the server side, so the local clock is not involved. The delta is
@@ -99,24 +104,17 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
                 resp_ts = response_date
             if db_ts.tzinfo is None:
                 db_ts = db_ts.replace(tzinfo=timezone.utc)
-            delta = (resp_ts - db_ts).total_seconds()
-            # A negative delta stops the chain: falling through to the local
-            # clock would hide the disagreement between the two server clocks.
-            return (int(delta), "updated_at_vs_date") if delta >= 0 else (None, None)
+            return _age((resp_ts - db_ts).total_seconds(), "updated_at_vs_date")
         except (TypeError, ValueError, AttributeError):
             pass
 
-    # 3. Local clock, last resort. Nothing follows this source, so every
-    #    unusable value returns here rather than falling out of the block.
+    # 3. Local clock, last resort.
     local_age = os.environ.get("COINS_LOCAL_AGE")
     if local_age:
         try:
-            seconds = int(local_age)
-        except (TypeError, ValueError):
-            return None, None
-        if seconds < 0:
-            return None, None  # negative local age is unusable, not fresh
-        return seconds, "local_clock"
+            return _age(int(local_age), "local_clock")
+        except (ValueError, TypeError):
+            pass
 
     return None, None
 
