@@ -1,0 +1,218 @@
+# Deposit checklist
+
+Ordered, top-to-bottom checklist for mirroring the working project from the operator's
+machine into this repository in **one commit**, as the README's "Script and config deposit"
+item requires. Paths follow the README's "Intended layout" exactly.
+
+Two rules, both from the README:
+
+- **Copy, do not rewrite.** Each file is taken byte-for-byte from the working project so this
+  repo and the project never diverge. If a file needs a change, change it upstream first. The
+  only file authored here is this checklist.
+- **No values in the repo.** Nothing mirrored may contain a credential. Hosts, ports, users and
+  passwords live in `deploy/secrets.env`, which is untracked, or in the operator's own store.
+  This document records *where* each value goes, never *what* it is — the value column below
+  stays empty until the operator fills it in on the machine.
+
+## Before you start
+
+1. Operator machine reachable, and you know which nodes exist. Do not infer node names from
+   this repo: the README's layout only defines the file naming scheme `source-mariadb-<node>.json`
+   and friends, and the only node name that appears anywhere in the bundle is `x10`, via the
+   `X10_*` keys in `deploy/secrets.env.example`. Take the real list from the operator.
+2. Clean tree on a branch off `main`; the whole deposit lands as one commit.
+3. `deploy/bootstrap-deploy.sh` and `deploy/Makefile` already exist here. Never overwrite them
+   from the operator's copy without reading the difference first — see the last section.
+
+## Network details to capture first
+
+Collect these before copying files, because several files have to agree with each other. Fill
+the value column on the operator's machine only; do not write values into this file.
+
+| Detail | Lands in | Agrees with | Value |
+| --- | --- | --- | --- |
+| Each node's name | the three `connectors/*-<node>-*.json` filenames | `origin_node` inside the source connector; `OriginNodePredicate` allowlist | |
+| Each node's suffix: the node name uppercased, with `-` folded to `_` | the `<KEY>__<SUFFIX>` names in `deploy/secrets.env` | the connector filenames; one suffix per node, no two nodes folding to the same one | |
+| Connect worker listener / advertised host and port | `deploy/connect-distributed.properties` | `KAFKA_CONNECT_HOST` / `KAFKA_CONNECT_PORT` | |
+| Connect worker REST credentials | `deploy/secrets.env` (`KAFKA_CONNECT_*`) | worker's REST auth | |
+| Database endpoint used by bootstrap | `deploy/secrets.env` (`MYSQL_*`) | `deploy/DATABASE-OPTIONS.md` commands | |
+| Source DB endpoint per node | `deploy/secrets.env` (`CONNECT_SOURCE_DB_*`) | `connectors/source-mariadb-<node>.json` | |
+| Sink DB endpoints | `deploy/secrets.env` (`CONNECT_SINK_DB_*`) | `connectors/sink-<node>-mutable.json`, `connectors/sink-<node>-ledger.json` | |
+| x10 endpoint | `deploy/secrets.env` (`X10_*`) | `scripts/x10_push.php` | |
+| Recon cadence in minutes | `deploy/secrets.env` (`RECON_SCHEDULE_MINS`) | `scripts/cron/recon-wrapper.sh`, crontab entry. The example file ships `15`; confirm that is the value in use | |
+| Host/port matrix and which host may reach which | `docs/runbook.md` | everything above | |
+
+Key names in the table are the ones already in `deploy/secrets.env.example`; if the working
+project needs a key that is not there, the example file gains it in the same commit.
+
+Every group above is written one of two ways in the single `deploy/secrets.env`. A bare
+`MYSQL_HOST` is the fallback a single-node file uses. For a per-node value, the key carries
+the node's suffix: `MYSQL_HOST__LINUX`, `CONNECT_SINK_DB_PASSWORD__X10`. The suffixed entry
+wins for that node and nothing else; the bare entry then serves any node without one.
+`X10_*` and `RECON_SCHEDULE_MINS` are not per-node and stay bare. A file that is qualified
+for some nodes fails closed (`BLOCKED`, `3`) for a node it does not mention, and two node
+names that fold to the same suffix are rejected, so a missing entry never borrows another
+node's value.
+
+## The checklist
+
+Work down the list. Each step ends with a check you can actually perform.
+
+### 1. `deploy/secrets.env` — local only, never committed
+
+One file, one checkout, one key set per node via the suffix scheme described above the
+checklist.
+
+- [ ] On the machine that runs the deploys: `cp deploy/secrets.env.example deploy/secrets.env`.
+- [ ] **One node, or values genuinely shared by every node:** fill the bare keys as the example
+      lists them. No suffixes; this file is complete as-is.
+- [ ] **More than one node:** for each node, write its per-node groups as `<KEY>__<SUFFIX>`,
+      the suffix being that node's name uppercased with `-` folded to `_` — `MYSQL_HOST__LINUX`,
+      `KAFKA_CONNECT_PORT__X10`, and so on for the four per-node groups in the table.
+- [ ] Leave `X10_*` and `RECON_SCHEDULE_MINS` bare: they are not per-node.
+- [ ] Keep bare per-node keys only as a deliberate fallback for values shared across nodes;
+      a suffixed entry always wins for its own node.
+- [ ] Check the suffix mapping by eye against the connector filenames: every node in
+      `connectors/` needs its suffix spelled exactly the same way, and no two node names may
+      differ only by `-` versus `_` (they fold to one suffix).
+- [ ] Confirm it stays untracked: `git status --porcelain -- deploy/secrets.env` prints `??`.
+- [ ] Do not `git add` it. It is already in `.gitignore`.
+
+This step is not part of the commit. It is what makes the commit testable later.
+
+Two outcomes are `BLOCKED (3)`, not silent fallbacks, and both name the key or the pair of
+nodes in the message: a node with no suffixed entries in a file that is qualified for other
+nodes ("unknown node"), and two node names folding to one suffix ("both fold to suffix").
+
+### 2. `deploy/DATABASE-OPTIONS.md`
+
+- [ ] Copy from the working project.
+- [ ] Check: contains the create / user / grant / ingest / refresh / verify commands, and no
+      password literals — commands read their credentials from `deploy/secrets.env`.
+
+### 3. `sql/schema.sql`
+
+- [ ] Copy from the working project.
+- [ ] Check: defines the insert-only `ledger_entries` table and the trigger-maintained
+      `cached_balance` (the two objects the README names). No `DROP TABLE`, no data values.
+- [ ] Note whether this file is install-only or also carries the additive upgrade statements;
+      `upgrade` runs schema-only, so the upgrade path must be additive.
+
+### 4. `deploy/connect-distributed.properties`
+
+- [ ] Copy from the working project.
+- [ ] Check: bootstrap servers, worker listeners and advertised host/port match the Connect
+      worker row in the table, and there is no inline secret (REST credentials come from
+      `deploy/secrets.env` / the worker's own config).
+
+### 5. `deploy/connectors/` — one triple per node
+
+For every node name captured in "Before you start":
+
+- [ ] `deploy/connectors/source-mariadb-<node>.json` — Debezium source for that node.
+- [ ] `deploy/connectors/sink-<node>-mutable.json` — JDBC sink, mutable tables.
+- [ ] `deploy/connectors/sink-<node>-ledger.json` — JDBC sink, insert-only ledger.
+- [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
+      would use (upgrade re-registers under the same names).
+- [ ] Check: every `origin_node` value is non-null and is one of the names in the allowlist
+      (the predicate fails closed on null or unknown values).
+- [ ] Check: no password in any connector config — the sink/source credentials resolve from
+      the `CONNECT_SOURCE_DB_*` / `CONNECT_SINK_DB_*` keys.
+
+Count check before moving on: `ls deploy/connectors/*.json | wc -l` is three times the number
+of nodes.
+
+### 6. `scripts/apply_consumer.py`
+
+- [ ] Copy from the working project.
+- [ ] Check: distinguishes mutable from insert-only tables (that is its whole job per README),
+      reads connection details from the environment, no hardcoded credentials.
+
+### 7. `scripts/recon_check.py`
+
+- [ ] Copy from the working project.
+- [ ] Check: read-only (no writes, no DDL), and exits with the shared convention
+      `0/1/2/3/4` so `make recon` can pass the code through.
+- [ ] Record the arguments it expects in `docs/runbook.md`; `deploy/bootstrap-deploy.sh recon`
+      currently calls it with none and its argument wiring lands with this file.
+
+### 8. `scripts/x10_push.php`
+
+- [ ] Copy from the working project.
+- [ ] Check: batched push using prepared statements, and no `id` column in the insert list
+      (both are stated in the README layout), credentials from `X10_*`.
+
+### 9. `scripts/cron/recon-wrapper.sh`
+
+- [ ] Copy from the working project.
+- [ ] `chmod +x` it; it is invoked from cron.
+- [ ] Check: reads `RECON_SCHEDULE_MINS` from `deploy/secrets.env`, logs to the path that
+      `scripts/logrotate/recon` rotates, and preserves `recon_check.py`'s exit code.
+
+### 10. `scripts/logrotate/recon`
+
+- [ ] Copy from the working project.
+- [ ] Check: its log path is the same one step 9 writes to, and the rotation owner matches the
+      user cron runs as.
+
+### 11. `kafka-connect/OriginNodePredicate.java`
+
+- [ ] Copy from the working project.
+- [ ] Check: fails closed on null/unknown `origin_node` (README), and its allowlist contains
+      exactly the node names from step 5 — no more, no fewer.
+
+### 12. `kafka-connect/pom.xml`
+
+- [ ] Copy from the working project.
+- [ ] Check: builds the predicate above; pin versions as the working project has them.
+
+### 13. `docs/runbook.md`
+
+- [ ] Copy from the working project.
+- [ ] Add, or confirm it already has, the operator checklist the README names: the one-page
+      host/port matrix from the table, the node list, and the install → verify → recon order.
+      This is the only step where content is added rather than copied, and only for details
+      that exist on the operator's machine.
+
+### 14. Single commit
+
+- [ ] `git add` the mirrored files and `docs/runbook.md`. Never `git add -A` on a tree that
+      holds `deploy/secrets.env`.
+- [ ] Confirm the exclusion explicitly:
+      `git diff --cached --name-only | grep -qx 'deploy/secrets.env' && echo STAGED-BAD || echo ok`
+- [ ] Confirm nothing key-like slipped in:
+      `git diff --cached --name-only | grep -Ei '\.(pem|key|p12|jks)$|secrets\.env$|id_rsa' || echo ok`
+- [ ] One commit describing the deposit. No follow-up "fix deposit" commits in this pass; if
+      something is wrong, fix it upstream and amend.
+
+### 15. Definition of done
+
+From the repo root, with `deploy/secrets.env` in place:
+
+```sh
+deploy/bootstrap-deploy.sh install <node>   # expect NOT RUN (4), not BLOCKED (3)
+deploy/bootstrap-deploy.sh verify <node>    # expect NOT RUN (4) while the checks stay placeholders
+git log --oneline -1                        # one commit, containing every path above
+```
+
+`BLOCKED (3)` means preflight still cannot see a file — the message names it. `NOT RUN (4)` is
+the correct outcome here: the deposit is complete and nothing has been executed on a node yet.
+
+## Deliberately not in this deposit
+
+| Path | Why |
+| --- | --- |
+| `deploy/bootstrap-deploy.sh` | authored here as the skeleton; the operator's copy may differ |
+| `deploy/Makefile` | same |
+| `deploy/deploy` | authored here: runs a Makefile target and exits with the real code, which make itself cannot |
+| `deploy/DEPOSIT.md` | this checklist |
+| `deploy/secrets.env` | untracked by design; holds the only real values |
+| `deploy/secrets.env.example` | already here; touched only if a new key is needed |
+
+## If the operator's bootstrap/Makefile differ from this repo's
+
+Stop and read the difference before copying. This repo's two files are a skeleton whose steps
+report `NOT RUN` and whose checks are placeholders. If the working project's versions do the
+real work, the deposit should replace them — but that is a decision to make with the diff in
+front of you, not a blind overwrite, because the skeleton's exit-code handling and preflight
+are what the rest of the deposit is checked against.

@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# deploy/deploy -- the Makefile's target set, with the documented exit code kept.
+#
+#   deploy/deploy install   NODE=<node>
+#   deploy/deploy upgrade   NODE=<node>
+#   deploy/deploy verify    NODE=<node>
+#   deploy/deploy recon     NODE=<node>
+#
+# Why this exists: GNU make exits 0 on success and 2 on any failing recipe, so
+# 'make install' cannot itself return 3, 4 or 64 -- it prints the code but its
+# own status is 2. This runs the same target through the same Makefile and exits
+# with the code deploy/bootstrap-deploy.sh recorded in DEPLOY_STATUS_FILE:
+#
+#   0 PASS, 1 FAIL, 2 HARNESS ERROR, 3 BLOCKED, 4 NOT RUN, 64 usage
+#
+# Nobody has to stop using make: the Makefile stays the definition of the target
+# set, and 'make <target>' still works with make's own 0/2. Anything that acts on
+# the code -- CI, cron, another script -- calls this instead.
+
+set -u
+
+PROG=${0##*/}
+DEPLOY_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+MAKEFILE=$DEPLOY_DIR/Makefile
+
+E_PASS=0
+E_HARNESS=2
+E_USAGE=64
+
+# Mirrors the Makefile's .PHONY surface. Kept here so a bad target or a missing
+# NODE is reported as usage (64) instead of reaching make, which would turn it
+# into a bare 2 with nothing recorded.
+TARGETS='install upgrade verify recon'
+
+usage() {
+  cat >&2 <<EOF
+usage: $PROG <install|upgrade|verify|recon> NODE=<node>
+
+Runs that Makefile target and exits with its documented code:
+0 PASS, 1 FAIL, 2 HARNESS ERROR, 3 BLOCKED, 4 NOT RUN, 64 usage
+EOF
+}
+
+target=${1:-}
+node=
+
+if [ -z "$target" ]; then
+  usage
+  exit "$E_USAGE"
+fi
+shift
+
+case " $TARGETS " in
+  *" $target "*) ;;
+  *) printf '%s: unknown target %s\n' "$PROG" "$target" >&2; usage; exit "$E_USAGE" ;;
+esac
+
+for arg in "$@"; do
+  case $arg in
+    NODE=*) node=${arg#NODE=} ;;
+    -h|--help) usage; exit "$E_USAGE" ;;
+    *) printf '%s: unexpected argument %s\n' "$PROG" "$arg" >&2; usage; exit "$E_USAGE" ;;
+  esac
+done
+
+if [ -z "$node" ]; then
+  printf '%s: %s needs NODE=<node>\n' "$PROG" "$target" >&2
+  usage
+  exit "$E_USAGE"
+fi
+
+status=$(mktemp) || { printf '%s: cannot create a status file\n' "$PROG" >&2; exit "$E_HARNESS"; }
+trap 'rm -f "$status"' EXIT
+
+DEPLOY_STATUS_FILE=$status make --no-print-directory -f "$MAKEFILE" "$target" NODE="$node"
+make_rc=$?
+
+code=$(cat "$status" 2>/dev/null || true)
+
+case $code in
+  0|1|2|3|4|64) ;;
+  '')
+    # Nothing was recorded: make itself failed before the script could report
+    # (bad target, unreadable makefile). That is a harness problem, not a pass.
+    if [ "$make_rc" -eq 0 ]; then code=$E_PASS; else code=$E_HARNESS; fi
+    ;;
+  *)
+    code=$E_HARNESS
+    ;;
+esac
+
+exit "$code"
