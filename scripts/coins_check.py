@@ -66,17 +66,6 @@ def fmt_duration(seconds: int) -> str:
     return f"{h}h {m}m {s}s"
 
 
-def _non_negative(seconds, source):
-    """Return (seconds, source), or (None, None) when the age is negative.
-
-    A negative age cannot be stale-checked, and left alone it would be
-    reported as fresh, so it is treated as an unusable timestamp instead.
-    """
-    if seconds < 0:
-        return None, None
-    return seconds, source
-
-
 def parse_age(server_age=None, db_updated_at=None, response_date=None):
     """
     Determine age in seconds using the parsing order above.
@@ -86,9 +75,13 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
     # 1. Server-reported age is authoritative.
     if server_age is not None:
         try:
-            return _non_negative(int(server_age), "server")
+            seconds = int(server_age)
         except (ValueError, TypeError):
             pass
+        else:
+            # A negative age cannot be stale-checked; treat it as unusable
+            # rather than letting it read as fresh.
+            return (seconds, "server") if seconds >= 0 else (None, None)
 
     # 2. DB updatedAt against the response Date header. Both timestamps come
     #    from the server side, so the local clock is not involved. The delta is
@@ -108,7 +101,8 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
                 resp_ts = response_date
             if db_ts.tzinfo is None:
                 db_ts = db_ts.replace(tzinfo=timezone.utc)
-            return _non_negative((resp_ts - db_ts).total_seconds(), "updated_at_vs_date")
+            delta = (resp_ts - db_ts).total_seconds()
+            return (int(delta), "updated_at_vs_date") if delta >= 0 else (None, None)
         except (TypeError, ValueError, AttributeError):
             pass
 
@@ -116,9 +110,13 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
     local_age = os.environ.get("COINS_LOCAL_AGE")
     if local_age:
         try:
-            return _non_negative(int(local_age), "local_clock")
+            seconds = int(local_age)
         except (ValueError, TypeError):
             pass
+        else:
+            # A negative age cannot be stale-checked; treat it as unusable
+            # rather than letting it read as fresh.
+            return (seconds, "local_clock") if seconds >= 0 else (None, None)
 
     return None, None
 
