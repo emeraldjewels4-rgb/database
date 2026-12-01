@@ -12,8 +12,8 @@ no runtime state and no database dumps are stored here.
 | Item | State |
 | --- | --- |
 | Repository created | done (private) |
-| Script and config deposit | pending, needs the local project files |
-| Install / upgrade paths | designed, not yet published here |
+| Script and config deposit | pending: `deploy/DEPOSIT.md` is the ordered checklist; the working-project files are not mirrored yet |
+| Install / upgrade paths | skeleton published (`deploy/bootstrap-deploy.sh`, `deploy/deploy`, `deploy/Makefile`); steps and checks report NOT RUN until the deposit lands |
 | Deployment to the nodes | not run |
 
 The scripts already exist in the working project on the operator's machine. They are mirrored
@@ -25,6 +25,8 @@ here in one commit once that machine is reachable, so this repo and the project 
 /deploy
   bootstrap-deploy.sh          one-shot installer for a fresh node
   Makefile                     make install | upgrade | verify | recon
+  deploy                       same four targets as make, exits with the real code
+  DEPOSIT.md                   ordered checklist for the working-project deposit
   DATABASE-OPTIONS.md          create/user/grant/ingest/refresh/verify commands
   connect-distributed.properties
   connectors/
