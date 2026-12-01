@@ -64,45 +64,46 @@ def fmt_duration(seconds: int) -> str:
     return f"{h}h {m}m {s}s"
 
 
+def _non_negative(seconds, source):
+    """Return (seconds, source), or (None, None) when the age is negative.
+
+    A negative age cannot be stale-checked, and left alone it would be
+    reported as fresh, so it is treated as an unusable timestamp instead.
+    """
+    if seconds < 0:
+        return None, None
+    return seconds, source
+
+
 def parse_age(server_age=None, db_updated_at=None, response_date=None):
     """
     Determine age in seconds using the parsing order above.
 
     Returns (age_seconds, source), or (None, None) when no source is usable.
-    A negative age is never usable: it cannot be stale-checked and would
-    otherwise be reported as fresh.
     """
     # 1. Server-reported age is authoritative.
     if server_age is not None:
         try:
-            seconds = int(server_age)
+            return _non_negative(int(server_age), "server")
         except (ValueError, TypeError):
             pass
-        else:
-            if seconds < 0:
-                return None, None
-            return seconds, "server"
 
-    # 2. DB updatedAt against the response Date header. Both timestamps are
-    #    server-side, so the local clock never enters the calculation.
+    # 2. DB updatedAt against the response Date header. Both timestamps come
+    #    from the server side, so the local clock is not involved.
     if db_updated_at is not None and response_date is not None:
         try:
             if isinstance(db_updated_at, str):
                 db_ts = datetime.fromisoformat(db_updated_at.replace("Z", "+00:00"))
             else:
                 db_ts = db_updated_at
-
             if isinstance(response_date, str):
                 resp_ts = datetime.strptime(response_date, "%a, %d %b %Y %H:%M:%S GMT")
                 resp_ts = resp_ts.replace(tzinfo=timezone.utc)
             else:
                 resp_ts = response_date
-
             if db_ts.tzinfo is None:
                 db_ts = db_ts.replace(tzinfo=timezone.utc)
-
-            age = abs((resp_ts - db_ts).total_seconds())
-            return int(age), "updated_at_vs_date"
+            return int(abs((resp_ts - db_ts).total_seconds())), "updated_at_vs_date"
         except (TypeError, ValueError, AttributeError):
             pass
 
@@ -110,13 +111,9 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
     local_age = os.environ.get("COINS_LOCAL_AGE")
     if local_age:
         try:
-            seconds = int(local_age)
+            return _non_negative(int(local_age), "local_clock")
         except (ValueError, TypeError):
             pass
-        else:
-            if seconds < 0:
-                return None, None
-            return seconds, "local_clock"
 
     return None, None
 
