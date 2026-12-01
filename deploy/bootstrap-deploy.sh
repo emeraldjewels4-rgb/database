@@ -35,7 +35,7 @@
 # entry never falls back to a shared value that belongs to another node.
 #
 # THIS IS A SKELETON. Everything that depends on the pending deposit
-# (sql/schema.sql, connect-distributed.properties, connectors/*.json, the
+# (sql/schema.sql, deploy/connect-distributed.properties, deploy/connectors/*.json, the
 # DATABASE-OPTIONS.md command set, apply_consumer.py, recon_check.py) is marked
 # PLACEHOLDER and reports NOT RUN (4) -- it never claims a pass. No connector
 # config, SQL statement or credential value is invented here; the only key
@@ -120,8 +120,8 @@ usage: $PROG <install|upgrade|verify|recon> <node>
   verify    run this node's share of the common checks ('make verify')
   recon     read-only drift report ('make recon')
 
-  <node>    node name; the connector files are connectors/source-mariadb-<node>.json,
-            connectors/sink-<node>-mutable.json and connectors/sink-<node>-ledger.json
+  <node>    node name; the connector files are deploy/connectors/source-mariadb-<node>.json,
+            deploy/connectors/sink-<node>-mutable.json and sink-<node>-ledger.json
 
 exit: 0 PASS, 1 FAIL, 2 HARNESS ERROR, 3 BLOCKED, 4 NOT RUN, 64 usage
 EOF
@@ -181,11 +181,11 @@ problem() {
   PROBLEMS=$((PROBLEMS + 1))
 }
 
-# Node names present in connectors/, parsed from the README's file naming scheme.
+# Node names present in deploy/connectors/, parsed from the README's file naming scheme.
 # A node name may itself contain '-', so only the known prefix/suffix is removed.
 connector_nodes() {
   local file base node
-  for file in "$ROOT_DIR"/connectors/*.json; do
+  for file in "$ROOT_DIR"/deploy/connectors/*.json; do
     [ -e "$file" ] || continue
     base=${file##*/}
     base=${base%.json}
@@ -269,12 +269,14 @@ preflight() {
   check_suffix_collisions
   check_secrets
 
+  # Paths are the README's layout: sql/ at the root, but the worker properties and
+  # the connector configs live inside deploy/ alongside this script.
   for file in \
     sql/schema.sql \
-    connect-distributed.properties \
-    "connectors/source-mariadb-$NODE.json" \
-    "connectors/sink-$NODE-mutable.json" \
-    "connectors/sink-$NODE-ledger.json"
+    deploy/connect-distributed.properties \
+    "deploy/connectors/source-mariadb-$NODE.json" \
+    "deploy/connectors/sink-$NODE-mutable.json" \
+    "deploy/connectors/sink-$NODE-ledger.json"
   do
     if [ ! -f "$ROOT_DIR/$file" ]; then
       problem "missing $file (pending deposit)"
@@ -313,7 +315,7 @@ step_connect_worker() {
 
 step_connectors() {
   # PLACEHOLDER. Intended: register the Debezium source and the two JDBC sinks
-  # by name from connectors/, under the same names on upgrade, restarting only
+  # by name from deploy/connectors/, under the same names on upgrade, restarting only
   # the affected connector.
   note "$PLACEHOLDER"
   note "  connectors: source-mariadb-$NODE, sink-$NODE-mutable, sink-$NODE-ledger"

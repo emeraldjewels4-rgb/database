@@ -77,8 +77,9 @@ checklist.
 - [ ] Check the suffix mapping by eye against the connector filenames: every node in
       `connectors/` needs its suffix spelled exactly the same way, and no two node names may
       differ only by `-` versus `_` (they fold to one suffix).
-- [ ] Confirm it stays untracked: `git status --porcelain -- deploy/secrets.env` prints `??`
-      and exits `0` — the output is the check, not the status.
+- [ ] Confirm the ignore rule applies: `git check-ignore -v deploy/secrets.env` prints the
+      `.gitignore` line that matches and exits `0`; `git status --porcelain -- deploy/secrets.env`
+      then prints nothing, and exits `0`.
 - [ ] Do not `git add` it. It is already in `.gitignore`.
 
 This step is not part of the commit. It is what makes the commit testable later.
@@ -136,9 +137,9 @@ so it reads `0` even when the count is wrong.
 
 - [ ] Copy from the working project.
 - [ ] Check: read-only (no writes, no DDL), and exits with the shared convention
-      `0/1/2/3/4` so `deploy/deploy recon` can pass the code through.
-- [ ] Record the arguments it expects in `docs/runbook.md`; `deploy/deploy recon` currently
-      calls it with none and its argument wiring lands with this file.
+      `0/1/2/3/4` so `deploy/deploy recon NODE=<node>` can pass the code through.
+- [ ] Record the arguments it expects in `docs/runbook.md`; `deploy/deploy recon NODE=<node>`
+      currently calls it with none and its argument wiring lands with this file.
 
 ### 8. `scripts/x10_push.php`
 
@@ -197,11 +198,13 @@ From the repo root, with `deploy/secrets.env` in place. Deploy commands go throu
 exit `0` or `2`, so it is not what you judge the deposit by.
 
 ```sh
-deploy/deploy install <node>   # 4 NOT RUN   -- deposit complete, nothing executed on a node
-deploy/deploy upgrade <node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
-deploy/deploy verify  <node>   # 4 NOT RUN   -- the checks are still placeholders
-deploy/deploy recon   <node>   # 0 clean, 1 drift, 3 not ready -- read-only report
+deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, nothing executed on a node
+deploy/deploy upgrade NODE=<node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
+deploy/deploy verify  NODE=<node>   # 4 NOT RUN   -- placeholders, and recon 0 or 4; see below
+deploy/deploy recon   NODE=<node>   # 0 clean, 1 drift, 3 script missing -- read-only, no preflight
 ```
+
+The node goes in as `NODE=<node>`; a bare positional node is a usage error (`64`).
 
 What each code means here:
 
@@ -209,6 +212,11 @@ What each code means here:
   the deposit is complete and nothing has run against a node yet. Both documented paths are
   covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.
   `BLOCKED (3)` before the deposit is done, or `4` after, applies to each of them equally.
+- `verify` folds `recon`'s result into its own, and the ladder ranks `1` above `2` above `3`
+  above `4`, so it returns `4` only while `recon` returns `0` or `4`. A recon result of `1`
+  or `3` wins, and `verify` then reports that code instead — the same `1 FAIL` / `3 BLOCKED`
+  reading below, not a pass. `install` and `upgrade` stop at their first NOT RUN step and are
+  unaffected by this.
 - `3 BLOCKED` means preflight cannot see a file or resolve a key; the message names it, so the
   deposit is not finished. This is what a run looks like before step 1 is done, and after any
   step whose file is missing.
@@ -216,9 +224,12 @@ What each code means here:
   failing before the target could record its code.
 - `1 FAIL` means a step or check ran and failed. No step is implemented yet, so if you see it,
   read the step output before trusting it.
-- `recon` is the only one of the four whose code depends on the node: `0` when the report is
-  clean, `1` when it finds drift, `3` when `scripts/recon_check.py` or what it needs is
-  missing. All three are real results; only `3` means the deposit is not complete.
+- `recon` reads the node, not the deposit: it skips preflight, so it never checks whether the
+  files above are present. `0` means the report came back clean — it says nothing about the
+  deposit, and a half-finished one returns `0` just as readily. `1` is drift found on the node.
+  `3` means `scripts/recon_check.py` or something it needs is missing or unreadable. None of
+  the three answers "is the deposit complete"; that is preflight, and it shows up as `3` from
+  `install`, `upgrade` and `verify` until every file this checklist deposits is in place.
 
 Close with:
 
@@ -227,9 +238,10 @@ git log --oneline -1    # exits 0; one commit holding every path above
 git status --short      # exits 0 and prints nothing (deploy/secrets.env is ignored)
 ```
 
-`make install NODE=<node>`, `make upgrade`, `make verify` and `make recon` remain available and
-run exactly the same work; they exit `0` or `2` and print the real code, so check `$?` only
-when the command was `deploy/deploy`.
+`make -C deploy install NODE=<node>`, `make -C deploy upgrade`, `make -C deploy verify` and
+`make -C deploy recon` remain available and run exactly the same work; the Makefile lives in
+`deploy/`, so the `-C deploy` is what makes them work from the repo root. They exit `0` or `2`
+and print the real code, so check `$?` only when the command was `deploy/deploy`.
 
 ## Deliberately not in this deposit
 

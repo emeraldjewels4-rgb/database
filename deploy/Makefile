@@ -21,7 +21,7 @@ SHELL := /bin/bash
 DEPLOY_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 BOOTSTRAP := $(DEPLOY_DIR)/bootstrap-deploy.sh
 
-# Node name; selects connectors/source-mariadb-<node>.json and friends.
+# Node name; selects deploy/connectors/source-mariadb-<node>.json and friends.
 NODE ?=
 
 .PHONY: usage install upgrade verify recon node

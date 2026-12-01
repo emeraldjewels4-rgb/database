@@ -1,1 +1,4 @@
-# Ignore secrets and build artifacts\ndeploy/secrets.env\ndist/\nnode_modules
+# Ignore secrets and build artifacts
+deploy/secrets.env
+dist/
+node_modules
