@@ -62,11 +62,6 @@ def fmt_duration(seconds: int) -> str:
     return f"{h}h {m}m {s}s"
 
 
-def _age(seconds, source):
-    """Return (age, source) or (None, None) for a negative age."""
-    return (seconds, source) if seconds >= 0 else (None, None)
-
-
 def parse_age(server_age=None, db_updated_at=None, response_date=None):
     """
     Determine age in seconds using the parsing order above.
@@ -76,9 +71,11 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
     # 1. Server-reported age is authoritative.
     if server_age is not None:
         try:
-            return _age(int(server_age), "server")
+            seconds = int(server_age)
         except (ValueError, TypeError):
             pass
+        else:
+            return (seconds, "server") if seconds >= 0 else (None, None)
 
     # 2. DB updatedAt against the response Date header. Both timestamps come
     #    from the server side, so the local clock is not involved. The delta is
@@ -98,7 +95,8 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
                 resp_ts = response_date
             if db_ts.tzinfo is None:
                 db_ts = db_ts.replace(tzinfo=timezone.utc)
-            return _age((resp_ts - db_ts).total_seconds(), "updated_at_vs_date")
+            delta = (resp_ts - db_ts).total_seconds()
+            return (int(delta), "updated_at_vs_date") if delta >= 0 else (None, None)
         except (TypeError, ValueError, AttributeError):
             pass
 
@@ -106,9 +104,11 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
     local_age = os.environ.get("COINS_LOCAL_AGE")
     if local_age:
         try:
-            return _age(int(local_age), "local_clock")
-        except (ValueError, TypeError):
+            seconds = int(local_age)
+        except (TypeError, ValueError):
             pass
+        else:
+            return (seconds, "local_clock") if seconds >= 0 else (None, None)
 
     return None, None
 
