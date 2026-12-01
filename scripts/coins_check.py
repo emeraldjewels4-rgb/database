@@ -63,14 +63,8 @@ def fmt_duration(seconds: int) -> str:
 
 
 def _age(seconds, source):
-    """Return (seconds, source), or (None, None) when the age is negative.
-
-    A negative age cannot be stale-checked and would otherwise be reported
-    as fresh, so it is treated as an unusable timestamp instead.
-    """
-    if seconds < 0:
-        return None, None
-    return seconds, source
+    """Return (age, source) or (None, None) for a negative age."""
+    return (seconds, source) if seconds >= 0 else (None, None)
 
 
 def parse_age(server_age=None, db_updated_at=None, response_date=None):
