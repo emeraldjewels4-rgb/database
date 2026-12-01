@@ -7,17 +7,7 @@
 #
 # `make` with no target prints this usage and fails with 64.
 #
-# One caveat, and it is make's, not this file's: GNU make returns 0 on success
-# and 2 whenever any recipe fails -- it has no way to return 3, 4 or 64. So the
-# documented code is printed, twice (by deploy/bootstrap-deploy.sh and in make's
-# own "*** [target] Error <n>" line), while the make process itself exits 0 or 2.
-#
-# For the code as a real exit status, run the same target through
-# deploy/deploy, which drives this Makefile and exits with what the script
-# recorded:
-#
-#   deploy/deploy verify NODE=linux   # exits 3, 4 or 64 -- make cannot
-#   make verify NODE=linux            # same work, exits 0 or 2
+# Exit codes: make can only return 0 or 2; deploy/deploy returns the documented code.
 #
 # Where several checks run inside a target the worst severity wins; that
 # combining happens in deploy/bootstrap-deploy.sh.

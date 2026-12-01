@@ -237,7 +237,7 @@ when the command was `deploy/deploy`.
 | --- | --- |
 | `deploy/bootstrap-deploy.sh` | authored here as the skeleton; the operator's copy may differ |
 | `deploy/Makefile` | same |
-| `deploy/deploy` | authored here: runs a Makefile target and exits with the real code, which make itself cannot |
+| `deploy/deploy` | authored here: same four target names, exits with the real code, which make itself cannot |
 | `deploy/DEPOSIT.md` | this checklist |
 | `deploy/secrets.env` | untracked by design; holds the only real values |
 | `deploy/secrets.env.example` | already here; touched only if a new key is needed |

@@ -94,17 +94,6 @@ norm() {
   esac
 }
 
-# Every exit goes through here. make(1) rewrites a failed recipe's status to 2
-# before any caller sees it, so when a caller sets DEPLOY_STATUS_FILE this
-# records the real code for it; deploy/deploy is that caller.
-finish() {
-  local rc=$1
-  if [ -n "${DEPLOY_STATUS_FILE:-}" ]; then
-    printf '%s\n' "$rc" > "$DEPLOY_STATUS_FILE" 2>/dev/null || true
-  fi
-  exit "$rc"
-}
-
 worst() {
   local best=0 code
   for code in "$@"; do
@@ -471,25 +460,25 @@ case $MODE in
   install|upgrade|verify|recon) ;;
   ''|-h|--help|help)
     usage
-    finish "$E_USAGE"
+    exit "$E_USAGE"
     ;;
   *)
     printf '%s: unknown subcommand %s\n' "$PROG" "$MODE" >&2
     usage
-    finish "$E_USAGE"
+    exit "$E_USAGE"
     ;;
 esac
 
 if [ -z "$NODE" ]; then
   printf '%s: %s needs a node name\n' "$PROG" "$MODE" >&2
   usage
-  finish "$E_USAGE"
+  exit "$E_USAGE"
 fi
 
 case $NODE in
   *[!A-Za-z0-9_-]*|[-_]*)
     printf '%s: node name %s must match [A-Za-z0-9][A-Za-z0-9_-]*\n' "$PROG" "$NODE" >&2
-    finish "$E_USAGE"
+    exit "$E_USAGE"
     ;;
 esac
 
@@ -498,4 +487,4 @@ case $MODE in
   verify) cmd_verify ;;
   recon) cmd_recon ;;
 esac
-finish $?
+exit $?
