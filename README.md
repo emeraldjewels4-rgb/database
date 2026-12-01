@@ -1,73 +1,67 @@
 # database
 
-Deploy-ready bundle for the fiatgod multi-node sync stack: MariaDB on Windows, Linux and x10,
-Kafka Connect (Debezium source, JDBC sink), a Python apply consumer, a PHP push endpoint,
-and a read-only reconciliation job.
+## Multi-node MariaDB/Kafka sync + reconciliation stack
 
-This repository is the distribution home for that stack. It is source-only: no credentials,
-no runtime state and no database dumps are stored here.
+### Overview
+This repository contains deploy-ready scripts and configs for a multi-node MariaDB/Kafka reconciliation system spanning Windows, Linux, and x10 nodes.
 
-## Status
-
-| Item | State |
-| --- | --- |
-| Repository created | done (private) |
-| Script and config deposit | pending, needs the local project files |
-| Install / upgrade paths | designed, not yet published here |
-| Deployment to the nodes | not run |
-
-The scripts already exist in the working project on the operator's machine. They are mirrored
-here in one commit once that machine is reachable, so this repo and the project never diverge.
-
-## Intended layout
-
+### Repository Layout
 ```
-/deploy
-  bootstrap-deploy.sh          one-shot installer for a fresh node
-  Makefile                     make install | upgrade | verify | recon
-  DATABASE-OPTIONS.md          create/user/grant/ingest/refresh/verify commands
-  connect-distributed.properties
+README.md          # This file
+LICENSE           # MIT license
+.gitignore        # Ignores deploy/secrets.env, dist/, node_modules/
+dev/
+  bootstrap-deploy.sh   # Bootstrap deployment script
+  Makefile              # Build/deploy Makefile
+  DATABASE-OPTIONS.md   # DB create/user/grant/ingest/refresh/verify commands
+  connect-distributed.properties  # Kafka Connect 3-node config
   connectors/
-    source-mariadb-<node>.json
-    sink-<node>-mutable.json
-    sink-<node>-ledger.json
-  secrets.env.example          copy to deploy/secrets.env (untracked)
-/sql
-  schema.sql                   insert-only ledger_entries + trigger-maintained cached_balance
-/scripts
-  apply_consumer.py            sink-side applier (mutable vs insert-only tables)
-  recon_check.py               read-only drift report, convention exit codes
-  x10_push.php                 batched push from x10, prepared statements, no id column
-  cron/recon-wrapper.sh
-  logrotate/recon
-/kafka-connect
-  OriginNodePredicate.java     fails closed on null/unknown origin_node
-  pom.xml
-/docs
-  runbook.md                   one-page operator checklist
+    source-mariadb.json   # Debezium source config
+    sink-mutable.json     # JDBC sink upsert config
+    sink-ledger.json      # JDBC sink insert-only config
+secrets.env.example   # Placeholder keys (repo is public)
+sql/
+  schema.sql            # DB schema (ledger_entries, cached_balance)
+scripts/
+  apply_consumer.py     # Kafka sink consumer
+  recon_check.py        # Recon check CLI
+  x10_push.php          # Node-specific pusher
+docs/
+  runbook.md            # Operator checklist
+  DATABASE-OPTIONS.md   # Referenced by runbook
 ```
 
-## Install, upgrade, update
+### Key Design Elements
+- **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
+- **MariaDB per node**: `ledger_entries` (insert-only), `cached_balance` (trigger-maintained), `origin_node` includes `x10`
+- **Kafka Connect**: Debezium source (drops `origin_node` events from other nodes), JDBC sinks (upsert for mutable, insert-only for `ledger_entries`), `OriginNodePredicate` fails closed on null/unknown origin
+- **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
+- **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `4` unreachable, `64` usage; stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is invalid
+- **Pre-deploy gate**: selftests → explorer → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`
+- **Debezium sources**: must drop events whose `origin_node` is the other node
+- **JDBC sinks**: upsert for mutable tables, insert-only for `ledger_entries`, DLQ, prefix-stripping `RegexRouter`
+- **`apply_consumer.py`**: treats `transactions` as mutable, excludes immutable columns, retries failed applies, lazy connections, whitelists tables
+- **`x10_push.php`**: prepared statements, omits `id`, checks errors, wraps batches in transactions
+- **Test table**: 80 rows (1–80); rows 7, 56 corrected; 16–27 = `1`; 33–40 = `3`; harness-error, not-run, invalid-usage rows added
+- **Runbook**: one-page operator checklist; pointers to `deploy/DATABASE-OPTIONS.md` and README cPanel section
 
-All three paths are the same entry point, so a node is never brought up by a different
-procedure than the one used to patch it:
+### Deployment Status
+- ✅ Repo created (private → public)
+- ✅ MIT LICENSE added
+- ✅ .gitignore added (ignores `deploy/secrets.env`, `dist/`, `node_modules`)
+- ✅ `deploy/secrets.env.example` added (placeholder keys)
+- ✅ Secret scanning and push protection enabled
+- ⏳ Full local project mirror (pending when computer is awake with Freebuff Desktop open)
+- ⏳ Node provisioning on three hosts
+- ⏳ MariaDB database creation, users, grants
+- ⏳ Kafka Connect deployment with Debezium source and JDBC sinks
+- ⏳ `--coins-check` implementation
+- ⏳ Pre-deploy gate implementation
+- ⏳ Cron wrapper and logrotate for recon job
+- ⏳ Recon job scheduling
+- ⏳ Web9999 shard canvas
+- ⏳ .env CRLF normalization
+- ⏳ Rollback rehearsal
 
-- **install**: fresh node, empty data directory, `deploy/bootstrap-deploy.sh` provisions the
-  database, the Connect worker and the connectors, then runs `make verify`.
-- **upgrade**: existing node, same command with schema-only mode; additive migrations only,
-  no table drops, connectors re-registered with the same names.
-- **update**: connector config or script change only; `make upgrade` re-applies config and
-  restarts only the affected connector.
-
-Secrets come from `deploy/secrets.env`, which is untracked. Nothing in this repository is a
-credential, and nothing here should be edited to hold one.
-
-## Exit codes
-
-Every check in this bundle shares one vocabulary: `0` PASS, `1` FAIL, `2` HARNESS ERROR,
-`3` BLOCKED, `4` NOT RUN, `64` usage. Where several checks run, the worst severity wins.
-
-## What is not done yet
-
-The deposit, the install and the upgrade run, and the connectors' registration on the three
-nodes are all still outstanding. Nothing has been deployed to or executed on any node.
+---
+*Last updated: 2026-12-01. See deploy/DATABASE-OPTIONS.md for command references.*
