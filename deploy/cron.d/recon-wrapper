@@ -1,6 +1,6 @@
 # /etc/cron.d/recon-wrapper
 # Install: cp deploy/cron.d/recon-wrapper /etc/cron.d/recon-wrapper
-#          chmod 0644 /etc/cron.d/recon-wrapper
+#         chmod 0644 /etc/cron.d/recon-wrapper
 #
 # Hourly read-only reconciliation. Output goes to /var/log/recon.log via the
 # wrapper, so cron output is discarded.
@@ -9,3 +9,4 @@ SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 0 * * * * root /usr/local/bin/recon-wrapper.sh >/dev/null 2>&1
+# TEMPORARY DRIFT TEST - remove after verification
