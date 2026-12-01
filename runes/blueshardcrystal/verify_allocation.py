@@ -24,13 +24,21 @@ What it proves before you sign anything:
     * the wallet mapping is a bijection over 0..199
     * sum(edicts) == --supply
 
+  addresses
+    * every non-empty address decodes as valid bech32/bech32m with the correct
+      witness program, so a mistyped or truncated address fails here rather
+      than after signing
+
   etch fields
     * premine + cap * amount_per_mint == --supply
+
+Requires bip_utils (pip install bip_utils). If it is missing the gate exits 2
+rather than silently skipping the checksum.
 
 Warnings (reported, do not change the exit code):
     * amounts above 2**53-1, which JavaScript `Number` silently rounds, so web
       wallets and explorers may display a wrong balance
-    * empty, duplicate or malformed receive addresses
+    * empty receive addresses (use --require-addresses to make them fatal)
 
 Usage:
     python3 verify_allocation.py
@@ -43,7 +51,6 @@ Usage:
 import argparse
 import csv
 import json
-import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -65,7 +72,7 @@ RUNESTONE_OUTPUT = 0  # OP_RETURN carrying the runestone; edicts must never hit 
 U128_MAX = (1 << 128) - 1
 JS_SAFE_MAX = (1 << 53) - 1
 
-ADDRESS_RE = re.compile(r"^(?:bc1|tb1|bcrt1)[02-9ac-hj-np-z]{6,87}$")
+BECH32_HRPS = ("bcrt", "tb", "bc")
 
 ALLOCATION_COLUMNS = ("wallet_index", "amount_atomic")
 EDICT_COLUMNS = ("output_index", "wallet_index", "amount_atomic")
@@ -110,7 +117,36 @@ def as_amount(raw, where: str, failures: list):
     return int(text)
 
 
-def check_allocation(rows, supply, require_addresses, failures, warnings):
+def address_hrp(address: str):
+    """Infer the bech32 human-readable part from a segwit address prefix."""
+    lowered = address.lower()
+    for hrp in BECH32_HRPS:
+        if lowered.startswith(hrp + "1"):
+            return hrp
+    return None
+
+
+def validate_address(decoder, address: str):
+    """Return None when the address checks out, otherwise a reason string."""
+    if address != address.lower() and address != address.upper():
+        return "mixed-case bech32 address (must be all lower or all upper)"
+    hrp = address_hrp(address)
+    if hrp is None:
+        return "not a segwit bech32 address (expected a bc1/tb1/bcrt1 prefix)"
+    try:
+        version, program = decoder.Decode(hrp, address)
+    except Exception as exc:  # checksum, charset, length, padding, case
+        return f"bech32 checksum/format invalid ({exc})"
+    if version == 0 and len(program) not in (20, 32):
+        return f"v0 witness program is {len(program)} bytes (expected 20 or 32)"
+    if version == 1 and len(program) != 32:
+        return f"v1 taproot program is {len(program)} bytes (expected 32)"
+    if version > 1 and not 2 <= len(program) <= 40:
+        return f"v{version} witness program is {len(program)} bytes (expected 2-40)"
+    return None
+
+
+def check_allocation(rows, supply, require_addresses, failures, warnings, decoder):
     if len(rows) != EXPECTED_WALLETS:
         failures.append(
             f"allocation: expected {EXPECTED_WALLETS} wallets, found {len(rows)}"
@@ -144,11 +180,9 @@ def check_allocation(rows, supply, require_addresses, failures, warnings):
             empty_address_rows.append(idx)
         else:
             addresses.append(address)
-            if not ADDRESS_RE.match(address):
-                warnings.append(
-                    f"allocation: wallet {idx} address {address!r} does not look like "
-                    "a bech32 mainnet/testnet address"
-                )
+            reason = validate_address(decoder, address)
+            if reason:
+                failures.append(f"allocation: wallet {idx} address {address!r}: {reason}")
 
     expected_ids = set(range(EXPECTED_WALLETS))
     missing = sorted(expected_ids - set(by_wallet))
@@ -295,6 +329,16 @@ def main(argv=None) -> int:
     warnings = []
 
     try:
+        from bip_utils import SegwitBech32Decoder
+    except ImportError:
+        print(
+            "HARNESS ERROR: bip_utils is not installed, so addresses cannot be "
+            "checksum-validated; run: pip install bip_utils",
+            file=sys.stderr,
+        )
+        return EXIT_HARNESS
+
+    try:
         allocation_rows = read_rows(args.allocation, ALLOCATION_COLUMNS)
         edict_rows = read_rows(args.edicts, EDICT_COLUMNS)
     except HarnessError as exc:
@@ -302,7 +346,8 @@ def main(argv=None) -> int:
         return EXIT_HARNESS
 
     by_wallet = check_allocation(
-        allocation_rows, args.supply, args.require_addresses, failures, warnings
+        allocation_rows, args.supply, args.require_addresses, failures, warnings,
+        SegwitBech32Decoder,
     )
     by_output = check_edicts(edict_rows, by_wallet, args.supply, failures, warnings)
 
@@ -333,7 +378,9 @@ def main(argv=None) -> int:
             "warnings": warnings,
         }, indent=2))
     else:
+        filled = sum(1 for row in allocation_rows if (row.get("address") or "").strip())
         print(f"allocation : {len(by_wallet)} wallets, sum {sum(by_wallet.values())}")
+        print(f"addresses  : {filled} checked (bech32m)")
         print(f"edicts     : {len(by_output)} edicts on outputs "
               f"{min(by_output) if by_output else '-'}..{max(by_output) if by_output else '-'}, "
               f"sum {sum(amount for _, amount in by_output.values())}")
