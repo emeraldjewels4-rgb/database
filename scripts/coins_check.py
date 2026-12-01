@@ -5,7 +5,7 @@ coins_check.py -- --coins-check implementation per 80-row table design.
 Exit codes:
     0  fresh                  age <= max_age (default 86400)
     1  stale                  age > max_age
-    2  unreadable-timestamp   no usable timestamp
+    2  unreadable-timestamp   no usable timestamp (missing, unparseable, negative)
     3  blocked                HTTP 503 + body contains "refresh is not configured"
     4  not-run                gate-level only; never produced by a single check
     64 invalid-usage          bad arguments / invalid input
@@ -28,7 +28,8 @@ Gate aggregation orders child exit codes by severity, low to high:
 The gate returns the highest-severity child code unmodified.
 
 Duration format: always Hh Mm Ss. Millisecond durations floor to whole
-seconds; a result of 0 after flooring is invalid (exit 64).
+seconds; a computed age that floors to 0 is invalid (exit 64), while an
+explicitly supplied 0 is a legitimate fresh reading.
 """
 
 import argparse
@@ -48,6 +49,10 @@ EXIT_USAGE = 64
 # -- Default max age ----------------------------------------------------------
 DEFAULT_MAX_AGE = 86400  # 24 hours
 
+# Sources that supply a whole number of seconds directly, rather than a
+# duration computed by subtracting two timestamps.
+EXPLICIT_SOURCES = ("server", "local_clock")
+
 
 def fmt_duration(seconds: int) -> str:
     """Format seconds as Hh Mm Ss (always all three components)."""
@@ -64,13 +69,19 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
     Determine age in seconds using the parsing order above.
 
     Returns (age_seconds, source), or (None, None) when no source is usable.
+    A negative age is never usable: it cannot be stale-checked and would
+    otherwise be reported as fresh.
     """
     # 1. Server-reported age is authoritative.
     if server_age is not None:
         try:
-            return int(server_age), "server"
+            seconds = int(server_age)
         except (ValueError, TypeError):
             pass
+        else:
+            if seconds < 0:
+                return None, None
+            return seconds, "server"
 
     # 2. DB updatedAt against the response Date header. Both timestamps are
     #    server-side, so the local clock never enters the calculation.
@@ -99,9 +110,13 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
     local_age = os.environ.get("COINS_LOCAL_AGE")
     if local_age:
         try:
-            return int(local_age), "local_clock"
+            seconds = int(local_age)
         except (ValueError, TypeError):
             pass
+        else:
+            if seconds < 0:
+                return None, None
+            return seconds, "local_clock"
 
     return None, None
 
@@ -150,8 +165,9 @@ def coins_check(
     # Floor milliseconds to whole seconds.
     age = int(age)
 
-    # A zero age after flooring means the timestamp was unusable as a duration.
-    if age == 0:
+    # An explicitly supplied 0 is a real reading; a duration that floors to 0
+    # was too short to measure and is unusable.
+    if age == 0 and source not in EXPLICIT_SOURCES:
         result["status"] = "invalid-usage"
         result["exit_code"] = EXIT_USAGE
         result["age_seconds"] = age
