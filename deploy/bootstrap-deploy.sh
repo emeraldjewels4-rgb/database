@@ -362,12 +362,13 @@ cmd_deploy() {
   done
 
   printf '\n-- verify --\n'
-  # The README's install path ends here, on 'make verify'. The implementation is
-  # called directly instead of through make, because make would rewrite a failed
-  # recipe's status to 2 and this report would then be a harness error rather
-  # than the check's own code. 'make verify' stays the manual entry point and
-  # runs the same function.
-  cmd_verify
+  # The README's install path ends here, on 'make verify'. Two deliberate
+  # differences from entering the target: the checks run in-process, because
+  # make rewrites a failed recipe's status to 2 and the check's own code would
+  # be lost; and preflight is not repeated, because this run already passed it
+  # above. 'make verify' remains the manual entry point and does its own
+  # preflight.
+  run_checks
   rc=$?
   printf '\n== verify: %s ==\n' "$(rc_name "$rc")" >&2
   return "$rc"
@@ -418,22 +419,31 @@ run_check() {
   esac
 }
 
-cmd_verify() {
+# The checks without preflight. cmd_deploy has already run preflight by the time
+# it gets here, so it calls this and a blocked node states its problems once.
+run_checks() {
   local codes=() id rc
+  for id in "${CHECKS[@]}"; do
+    run_check "$id"
+    codes+=("$?")
+  done
+  # worst prints the code; capture it here so the callers get it as a status
+  # without swallowing the check output.
+  rc=$(worst "${codes[@]}")
+  return "$rc"
+}
+
+cmd_verify() {
+  local prereq rc
 
   printf '== verify node %s ==\n' "$NODE"
   note 'note: NOT RUN is not a pass; this node is only verified once every check returns PASS'
 
   preflight
-  codes+=("$?")
+  prereq=$?
+  run_checks
+  rc=$(worst "$prereq" "$?")
 
-  for id in "${CHECKS[@]}"; do
-    run_check "$id"
-    rc=$?
-    codes+=("$rc")
-  done
-
-  rc=$(worst "${codes[@]}")
   printf '\n== verify: %s ==\n' "$(rc_name "$rc")" >&2
   return "$rc"
 }
