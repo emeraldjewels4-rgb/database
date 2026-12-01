@@ -31,8 +31,8 @@ Gate aggregation orders child exit codes by severity, low to high:
 The gate returns the highest-severity child code unmodified.
 
 Duration format: always Hh Mm Ss. Millisecond durations floor to whole
-seconds; a computed age that floors to 0 is invalid (exit 64), while an
-explicitly supplied 0 is a legitimate fresh reading.
+seconds, and a floored 0 is compared normally, so a row written moments ago
+reports fresh rather than an error.
 """
 
 import argparse
@@ -51,10 +51,6 @@ EXIT_USAGE = 64
 
 # -- Default max age ----------------------------------------------------------
 DEFAULT_MAX_AGE = 86400  # 24 hours
-
-# Sources that supply a whole number of seconds directly, rather than a
-# duration computed by subtracting two timestamps.
-EXPLICIT_SOURCES = ("server", "local_clock")
 
 
 def fmt_duration(seconds: int) -> str:
@@ -167,22 +163,9 @@ def coins_check(
             print(json.dumps(result, indent=2))
         return EXIT_UNREADABLE, result
 
-    # Floor milliseconds to whole seconds.
+    # Floor milliseconds to whole seconds. A zero is not an error: a row
+    # written moments ago floors to 0 and is legitimately fresh.
     age = int(age)
-
-    # An explicitly supplied 0 is a real reading; a duration that floors to 0
-    # was too short to measure and is unusable.
-    if age == 0 and source not in EXPLICIT_SOURCES:
-        result["status"] = "invalid-usage"
-        result["exit_code"] = EXIT_USAGE
-        result["age_seconds"] = age
-        result["age_formatted"] = fmt_duration(age)
-        result["stale"] = None
-        result["source"] = source
-        result["error"] = "Age of 0 after millisecond flooring is invalid"
-        if json_output:
-            print(json.dumps(result, indent=2))
-        return EXIT_USAGE, result
 
     result["age_seconds"] = age
     result["age_formatted"] = fmt_duration(age)
