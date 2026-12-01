@@ -9,7 +9,12 @@ parse_age() returns (age_seconds, source) or (None, None).
 
 import pytest
 
-from scripts.coins_check import coins_check, parse_age
+# Flexible import: works in both the database repo (scripts/) and the
+# lovewebconnection-cli repo (ops/).
+try:
+    from scripts.coins_check import coins_check, parse_age
+except ImportError:
+    from ops.coins_check import coins_check, parse_age
 
 
 # ---------------------------------------------------------------------------
