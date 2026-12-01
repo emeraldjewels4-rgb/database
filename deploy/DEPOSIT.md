@@ -21,8 +21,9 @@ Two rules, both from the README:
    and friends, and the only node name that appears anywhere in the bundle is `x10`, via the
    `X10_*` keys in `deploy/secrets.env.example`. Take the real list from the operator.
 2. Clean tree on a branch off `main`; the whole deposit lands as one commit.
-3. `deploy/bootstrap-deploy.sh` and `deploy/Makefile` already exist here. Never overwrite them
-   from the operator's copy without reading the difference first — see the last section.
+3. `deploy/bootstrap-deploy.sh`, `deploy/Makefile` and `deploy/deploy` already exist here.
+   Never overwrite them from the operator's copy without reading the difference first — see
+   the last section.
 
 ## Network details to capture first
 
@@ -63,7 +64,8 @@ Work down the list. Each step ends with a check you can actually perform.
 One file, one checkout, one key set per node via the suffix scheme described above the
 checklist.
 
-- [ ] On the machine that runs the deploys: `cp deploy/secrets.env.example deploy/secrets.env`.
+- [ ] On the machine that runs the deploys: `cp deploy/secrets.env.example deploy/secrets.env`
+      (exits `0`).
 - [ ] **One node, or values genuinely shared by every node:** fill the bare keys as the example
       lists them. No suffixes; this file is complete as-is.
 - [ ] **More than one node:** for each node, write its per-node groups as `<KEY>__<SUFFIX>`,
@@ -75,7 +77,8 @@ checklist.
 - [ ] Check the suffix mapping by eye against the connector filenames: every node in
       `connectors/` needs its suffix spelled exactly the same way, and no two node names may
       differ only by `-` versus `_` (they fold to one suffix).
-- [ ] Confirm it stays untracked: `git status --porcelain -- deploy/secrets.env` prints `??`.
+- [ ] Confirm it stays untracked: `git status --porcelain -- deploy/secrets.env` prints `??`
+      and exits `0` — the output is the check, not the status.
 - [ ] Do not `git add` it. It is already in `.gitignore`.
 
 This step is not part of the commit. It is what makes the commit testable later.
@@ -119,8 +122,9 @@ For every node name captured in "Before you start":
 - [ ] Check: no password in any connector config — the sink/source credentials resolve from
       the `CONNECT_SOURCE_DB_*` / `CONNECT_SINK_DB_*` keys.
 
-Count check before moving on: `ls deploy/connectors/*.json | wc -l` is three times the number
-of nodes.
+Count check before moving on: `ls deploy/connectors/*.json | wc -l` prints three times the
+number of nodes. The number is the check, not the status — the pipeline's exit code is `wc`'s,
+so it reads `0` even when the count is wrong.
 
 ### 6. `scripts/apply_consumer.py`
 
@@ -132,9 +136,9 @@ of nodes.
 
 - [ ] Copy from the working project.
 - [ ] Check: read-only (no writes, no DDL), and exits with the shared convention
-      `0/1/2/3/4` so `make recon` can pass the code through.
-- [ ] Record the arguments it expects in `docs/runbook.md`; `deploy/bootstrap-deploy.sh recon`
-      currently calls it with none and its argument wiring lands with this file.
+      `0/1/2/3/4` so `deploy/deploy recon` can pass the code through.
+- [ ] Record the arguments it expects in `docs/runbook.md`; `deploy/deploy recon` currently
+      calls it with none and its argument wiring lands with this file.
 
 ### 8. `scripts/x10_push.php`
 
@@ -178,25 +182,54 @@ of nodes.
 
 - [ ] `git add` the mirrored files and `docs/runbook.md`. Never `git add -A` on a tree that
       holds `deploy/secrets.env`.
-- [ ] Confirm the exclusion explicitly:
+- [ ] Confirm the exclusion explicitly; it prints `ok`:
       `git diff --cached --name-only | grep -qx 'deploy/secrets.env' && echo STAGED-BAD || echo ok`
-- [ ] Confirm nothing key-like slipped in:
+      `STAGED-BAD` means stop. The command exits `0` either way, so read the output.
+- [ ] Confirm nothing key-like slipped in; it prints `ok`:
       `git diff --cached --name-only | grep -Ei '\.(pem|key|p12|jks)$|secrets\.env$|id_rsa' || echo ok`
 - [ ] One commit describing the deposit. No follow-up "fix deposit" commits in this pass; if
       something is wrong, fix it upstream and amend.
 
 ### 15. Definition of done
 
-From the repo root, with `deploy/secrets.env` in place:
+From the repo root, with `deploy/secrets.env` in place. Deploy commands go through
+`deploy/deploy`, which exits with the documented code; `make` does the same work but can only
+exit `0` or `2`, so it is not what you judge the deposit by.
 
 ```sh
-deploy/bootstrap-deploy.sh install <node>   # expect NOT RUN (4), not BLOCKED (3)
-deploy/bootstrap-deploy.sh verify <node>    # expect NOT RUN (4) while the checks stay placeholders
-git log --oneline -1                        # one commit, containing every path above
+deploy/deploy install <node>   # 4 NOT RUN   -- deposit complete, nothing executed on a node
+deploy/deploy upgrade <node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
+deploy/deploy verify  <node>   # 4 NOT RUN   -- the checks are still placeholders
+deploy/deploy recon   <node>   # 0 clean, 1 drift, 3 not ready -- read-only report
 ```
 
-`BLOCKED (3)` means preflight still cannot see a file — the message names it. `NOT RUN (4)` is
-the correct outcome here: the deposit is complete and nothing has been executed on a node yet.
+What each code means here:
+
+- `4 NOT RUN` on `install`, `upgrade` and `verify` is the pass condition for this checklist:
+  the deposit is complete and nothing has run against a node yet. Both documented paths are
+  covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.
+  `BLOCKED (3)` before the deposit is done, or `4` after, applies to each of them equally.
+- `3 BLOCKED` means preflight cannot see a file or resolve a key; the message names it, so the
+  deposit is not finished. This is what a run looks like before step 1 is done, and after any
+  step whose file is missing.
+- `2 HARNESS ERROR` means the tooling failed, not the node: an unreadable makefile, or make
+  failing before the target could record its code.
+- `1 FAIL` means a step or check ran and failed. No step is implemented yet, so if you see it,
+  read the step output before trusting it.
+- `recon` is the only one of the four whose code depends on the node: `0` when the report is
+  clean, `1` when it finds drift, `3` when `scripts/recon_check.py` or what it needs is
+  missing. All three are real results; only `3` means the deposit is not complete.
+
+Close with:
+
+```sh
+git log --oneline -1    # exits 0; one commit holding every path above
+git status --short      # exits 0 and prints nothing (deploy/secrets.env is ignored)
+```
+
+`make install NODE=<node>`, `make upgrade`, `make verify` and `make recon` remain available and
+run exactly the same work; they exit `0` or `2` and print the real code, so check `$?` only
+when the command was `deploy/deploy`.
 
 ## Deliberately not in this deposit
 
@@ -211,7 +244,7 @@ the correct outcome here: the deposit is complete and nothing has been executed 
 
 ## If the operator's bootstrap/Makefile differ from this repo's
 
-Stop and read the difference before copying. This repo's two files are a skeleton whose steps
+Stop and read the difference before copying. This repo's three files are a skeleton whose steps
 report `NOT RUN` and whose checks are placeholders. If the working project's versions do the
 real work, the deposit should replace them — but that is a decision to make with the diff in
 front of you, not a blind overwrite, because the skeleton's exit-code handling and preflight
