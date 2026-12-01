@@ -1,0 +1,1 @@
+# Ignore secrets and build artifacts\ndeploy/secrets.env\ndist/\nnode_modules
