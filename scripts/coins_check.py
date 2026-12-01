@@ -73,11 +73,9 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
         try:
             seconds = int(server_age)
         except (ValueError, TypeError):
-            seconds = None
-        if seconds is not None and seconds < 0:
-            return None, None
-        if seconds is not None:
-            return seconds, "server"
+            pass
+        else:
+            return (seconds, "server") if seconds >= 0 else (None, None)
 
     # 2. DB updatedAt against the response Date header. Both timestamps come
     #    from the server side, so the local clock is not involved. The delta is
@@ -108,11 +106,9 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
         try:
             seconds = int(local_age)
         except (TypeError, ValueError):
-            seconds = None
-        if seconds is not None and seconds < 0:
-            return None, None
-        if seconds is not None:
-            return seconds, "local_clock"
+            pass
+        else:
+            return (seconds, "local_clock") if seconds >= 0 else (None, None)
 
     return None, None
 
