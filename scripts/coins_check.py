@@ -17,7 +17,8 @@ Parsing order:
     3. local clock (COINS_LOCAL_AGE), last resort
     -> no usable timestamp -> exit 2
     -> a negative delta from step 2 (the two server-side clocks disagree)
-       is unusable, not fresh
+       is unusable, not fresh; steps 1 and 3 merely skip on a negative value
+       and let the next source answer
 
 JSON status vocabulary:
     fresh, stale, unreadable-timestamp, blocked, harness-error,
@@ -79,9 +80,10 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
         except (ValueError, TypeError):
             pass
         else:
-            # A negative age cannot be stale-checked; treat it as unusable
-            # rather than letting it read as fresh.
-            return (seconds, "server") if seconds >= 0 else (None, None)
+            # A negative age cannot be stale-checked. Skip this source and let
+            # a later one answer rather than discarding a good measurement.
+            if seconds >= 0:
+                return seconds, "server"
 
     # 2. DB updatedAt against the response Date header. Both timestamps come
     #    from the server side, so the local clock is not involved. The delta is
@@ -102,6 +104,8 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
             if db_ts.tzinfo is None:
                 db_ts = db_ts.replace(tzinfo=timezone.utc)
             delta = (resp_ts - db_ts).total_seconds()
+            # A negative delta stops the chain: falling through to the local
+            # clock would hide the disagreement between the two server clocks.
             return (int(delta), "updated_at_vs_date") if delta >= 0 else (None, None)
         except (TypeError, ValueError, AttributeError):
             pass
@@ -114,9 +118,10 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
         except (ValueError, TypeError):
             pass
         else:
-            # A negative age cannot be stale-checked; treat it as unusable
-            # rather than letting it read as fresh.
-            return (seconds, "local_clock") if seconds >= 0 else (None, None)
+            # Nothing follows this source, so a negative value simply leaves
+            # the chain to fall out as unreadable.
+            if seconds >= 0:
+                return seconds, "local_clock"
 
     return None, None
 
