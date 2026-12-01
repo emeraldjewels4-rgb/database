@@ -1,29 +1,34 @@
 #!/usr/bin/env python3
 """
-coins_check.py — --coins-check implementation per 80-row table design.
+coins_check.py -- --coins-check implementation per 80-row table design.
 
 Exit codes:
-    0  fresh           age <= max_age (default 86400)
-    1  stale           age > max_age
-    2  unreadable-timestamp  timestamp unreadable (highest severity in convention)
-    3  blocked         HTTP 503 + body contains "refresh is not configured"
-    4  not-run         not a coins-check exit per se; gate-level only
-    64 invalid-usage   bad arguments / invalid input
+    0  fresh                  age <= max_age (default 86400)
+    1  stale                  age > max_age
+    2  unreadable-timestamp   no usable timestamp
+    3  blocked                HTTP 503 + body contains "refresh is not configured"
+    4  not-run                gate-level only; never produced by a single check
+    64 invalid-usage          bad arguments / invalid input
 
-Severity order (for gate aggregation): 0 < 4 < 1 < 3 < 64 < 2
+Parsing order:
+    1. server age field
+    2. updatedAt (DB) against the response Date header -- both server-side, so
+       local clock skew cannot affect the result
+    3. local clock (COINS_LOCAL_AGE), last resort
+    -> no usable timestamp -> exit 2
 
 JSON status vocabulary:
     fresh, stale, unreadable-timestamp, blocked, harness-error,
     not-run, invalid-usage
 
-Parsing order:
-    1. server age field
-    2. updatedAt (DB) vs response Date header
-    3. local clock (fallback)
-    -> unusable timestamp -> exit 2
+Gate aggregation orders child exit codes by severity, low to high:
+    0 fresh (PASS) < 4 not-run < 1 stale (FAIL) < 3 blocked
+    < 64 invalid-usage < 2 unreadable-timestamp
 
-Duration format: always Hh Mm Ss (hours, minutes, seconds).
-Millisecond durations floor to whole seconds. A result of 0 after flooring is invalid.
+The gate returns the highest-severity child code unmodified.
+
+Duration format: always Hh Mm Ss. Millisecond durations floor to whole
+seconds; a result of 0 after flooring is invalid (exit 64).
 """
 
 import argparse
@@ -39,9 +44,6 @@ EXIT_UNREADABLE = 2
 EXIT_BLOCKED = 3
 EXIT_NOT_RUN = 4
 EXIT_USAGE = 64
-
-# -- Severity ordering for gate aggregation -----------------------------------
-SEVERITY = {0: 0, 4: 1, 1: 2, 3: 3, 64: 4, 2: 5}
 
 # -- Default max age ----------------------------------------------------------
 DEFAULT_MAX_AGE = 86400  # 24 hours
@@ -59,44 +61,47 @@ def fmt_duration(seconds: int) -> str:
 
 def parse_age(server_age=None, db_updated_at=None, response_date=None):
     """
-    Determine age per parsing order:
-      1. server age field
-      2. updatedAt (DB) vs response Date header
-      3. local clock (fallback)
-    Returns (age_seconds, source) or (None, None) if unusable.
+    Determine age in seconds using the parsing order above.
+
+    Returns (age_seconds, source), or (None, None) when no source is usable.
     """
-    # 1. Server age field (most authoritative)
+    # 1. Server-reported age is authoritative.
     if server_age is not None:
         try:
             return int(server_age), "server"
         except (ValueError, TypeError):
             pass
 
-    # 2. updatedAt vs response Date header
+    # 2. DB updatedAt against the response Date header. Both timestamps are
+    #    server-side, so the local clock never enters the calculation.
     if db_updated_at is not None and response_date is not None:
         try:
-            now = datetime.now(timezone.utc)
             if isinstance(db_updated_at, str):
                 db_ts = datetime.fromisoformat(db_updated_at.replace("Z", "+00:00"))
             else:
                 db_ts = db_updated_at
+
             if isinstance(response_date, str):
                 resp_ts = datetime.strptime(response_date, "%a, %d %b %Y %H:%M:%S GMT")
                 resp_ts = resp_ts.replace(tzinfo=timezone.utc)
             else:
                 resp_ts = response_date
-            age = abs((now - db_ts).total_seconds())
+
+            if db_ts.tzinfo is None:
+                db_ts = db_ts.replace(tzinfo=timezone.utc)
+
+            age = abs((resp_ts - db_ts).total_seconds())
             return int(age), "updated_at_vs_date"
-        except Exception:
+        except (TypeError, ValueError, AttributeError):
             pass
 
-    # 3. Local clock fallback
-    try:
-        local_age = os.environ.get("COINS_LOCAL_AGE")
-        if local_age is not None:
+    # 3. Local clock, last resort.
+    local_age = os.environ.get("COINS_LOCAL_AGE")
+    if local_age:
+        try:
             return int(local_age), "local_clock"
-    except (ValueError, TypeError):
-        pass
+        except (ValueError, TypeError):
+            pass
 
     return None, None
 
@@ -110,8 +115,7 @@ def coins_check(
     max_age=DEFAULT_MAX_AGE,
     json_output=False,
 ):
-    """
-    Run coins check per 80-row table design.
+    """Run the coins check per the 80-row table design.
 
     Returns (exit_code, result_dict).
     """
@@ -143,10 +147,10 @@ def coins_check(
             print(json.dumps(result, indent=2))
         return EXIT_UNREADABLE, result
 
-    # Floor milliseconds to whole seconds
+    # Floor milliseconds to whole seconds.
     age = int(age)
 
-    # Guard: age of 0 after flooring is invalid
+    # A zero age after flooring means the timestamp was unusable as a duration.
     if age == 0:
         result["status"] = "invalid-usage"
         result["exit_code"] = EXIT_USAGE
@@ -163,8 +167,12 @@ def coins_check(
     result["age_formatted"] = fmt_duration(age)
     result["source"] = source
 
-    # -- Check 503 + refresh-not-configured first -----------------------------
-    if http_status == 503 and response_body and "refresh is not configured" in response_body.lower():
+    # -- Blocked is checked before staleness ----------------------------------
+    if (
+        http_status == 503
+        and response_body
+        and "refresh is not configured" in response_body.lower()
+    ):
         result["status"] = "blocked"
         result["exit_code"] = EXIT_BLOCKED
         result["stale"] = None
@@ -174,7 +182,7 @@ def coins_check(
             print(json.dumps(result, indent=2))
         return EXIT_BLOCKED, result
 
-    # -- Stale check ----------------------------------------------------------
+    # -- Stale ----------------------------------------------------------------
     if age > max_age:
         result["status"] = "stale"
         result["exit_code"] = EXIT_STALE
@@ -197,12 +205,12 @@ def coins_check(
 def main():
     parser = argparse.ArgumentParser(
         description="Coins check per 80-row table design",
-        usage="%(prog)s [--coins-check] [options]",
+        usage="%(prog)s --coins-check [options]",
     )
     parser.add_argument(
         "--coins-check",
         action="store_true",
-        help="Run coins check (exit codes per 80-row table design)",
+        help="Run the coins check (exit codes per 80-row table design)",
     )
     parser.add_argument(
         "--max-age",
@@ -210,12 +218,41 @@ def main():
         default=DEFAULT_MAX_AGE,
         help=f"Max age in seconds (default {DEFAULT_MAX_AGE})",
     )
-    parser.add_argument("--server-age", type=int, default=None, help="Server-reported age in seconds")
-    parser.add_argument("--db-updated-at", type=str, default=None, help="DB updatedAt timestamp (ISO 8601)")
-    parser.add_argument("--response-date", type=str, default=None, help="HTTP Date response header")
-    parser.add_argument("--http-status", type=int, default=None, help="HTTP status code (e.g., 503 for blocked)")
-    parser.add_argument("--response-body", type=str, default=None, help="HTTP response body (for 503 detection)")
-    parser.add_argument("--json", action="store_true", help="Output JSON status vocabulary")
+    parser.add_argument(
+        "--server-age",
+        type=int,
+        default=None,
+        help="Server-reported age in seconds",
+    )
+    parser.add_argument(
+        "--db-updated-at",
+        type=str,
+        default=None,
+        help="DB updatedAt timestamp (ISO 8601)",
+    )
+    parser.add_argument(
+        "--response-date",
+        type=str,
+        default=None,
+        help="HTTP Date response header",
+    )
+    parser.add_argument(
+        "--http-status",
+        type=int,
+        default=None,
+        help="HTTP status code (503 detects blocked)",
+    )
+    parser.add_argument(
+        "--response-body",
+        type=str,
+        default=None,
+        help="HTTP response body (503 detection)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit JSON status vocabulary",
+    )
 
     args = parser.parse_args()
 
