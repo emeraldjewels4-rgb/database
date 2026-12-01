@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """
-coins_check.py -- --coins-check implementation per 80-row table design.
+coins_check.py — --coins-check implementation per 80-row table design.
 
 Exit codes:
-    0  fresh                  age <= max_age (default 86400)
-    1  stale                  age > max_age
-    2  unreadable-timestamp   no usable timestamp (missing, unparseable, negative)
-    3  blocked                HTTP 503 + body contains "refresh is not configured"
-    4  not-run                gate-level only; never produced by a single check
-    64 invalid-usage          bad arguments / invalid input
+    0  fresh              age <= max_age (default 86400)
+    1  stale              age > max_age
+    2  unreadable-timestamp  no usable timestamp (missing, unparseable, negative)
+    3  blocked            HTTP 503 + body contains "refresh is not configured"
+    4  not-run            gate-level only: produced by the gate, never by this script
+    64 invalid-usage     bad arguments / invalid input
 
 Parsing order:
     1. server age field
-    2. updatedAt (DB) against the response Date header -- both server-side, so
-       local clock skew cannot affect the result
+    2. updatedAt (DB) against the response Date header — both server-side,
+       so local clock skew cannot affect the result
     3. local clock (COINS_LOCAL_AGE), last resort
     -> no usable timestamp -> exit 2
     -> a negative age from any source (including a negative delta in step 2,
@@ -28,10 +28,6 @@ Gate aggregation orders child exit codes by severity, low to high:
     < 64 invalid-usage < 2 unreadable-timestamp
 
 The gate returns the highest-severity child code unmodified.
-
-Duration format: always Hh Mm Ss. Millisecond durations floor to whole
-seconds, and a floored 0 is compared normally, so a row written moments ago
-reports fresh rather than an error.
 """
 
 import argparse
@@ -40,15 +36,15 @@ import os
 import sys
 from datetime import datetime, timezone
 
-# -- Exit codes ---------------------------------------------------------------
+# -- Exit codes ----------------------------------------------------------------
 EXIT_FRESH = 0
 EXIT_STALE = 1
 EXIT_UNREADABLE = 2
 EXIT_BLOCKED = 3
-EXIT_NOT_RUN = 4
+EXIT_NOT_RUN = 4  # gate-level only: produced by the gate, never by this script
 EXIT_USAGE = 64
 
-# -- Default max age ----------------------------------------------------------
+# -- Default max age -----------------------------------------------------------
 DEFAULT_MAX_AGE = 86400  # 24 hours
 
 
@@ -78,10 +74,10 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
             return (seconds, "server") if seconds >= 0 else (None, None)
 
     # 2. DB updatedAt against the response Date header. Both timestamps come
-    #    from the server side, so the local clock is not involved. The delta is
-    #    left signed: if it is negative the row was updated after the response
-    #    (or the two server clocks disagree), so abs() would manufacture a
-    #    plausible duration out of an untrustworthy measurement.
+    #    from the server side, so the local clock is not involved. The delta
+    #    is left signed: if it is negative the row was updated after the
+    #    response (or the two server clocks disagree), so abs() would
+    #    manufacture a plausible duration out of an untrustworthy measurement.
     if db_updated_at is not None and response_date is not None:
         try:
             if isinstance(db_updated_at, str):
@@ -131,7 +127,7 @@ def coins_check(
         "max_age_formatted": fmt_duration(max_age),
     }
 
-    # -- Validate max_age -----------------------------------------------------
+    # -- Validate max_age ------------------------------------------------------
     if not isinstance(max_age, (int, float)) or max_age < 0:
         result["status"] = "invalid-usage"
         result["exit_code"] = EXIT_USAGE
@@ -140,7 +136,7 @@ def coins_check(
             print(json.dumps(result, indent=2))
         return EXIT_USAGE, result
 
-    # -- Parse age ------------------------------------------------------------
+    # -- Parse age -------------------------------------------------------------
     age, source = parse_age(server_age, db_updated_at, response_date)
 
     if age is None:
@@ -162,7 +158,7 @@ def coins_check(
     result["age_formatted"] = fmt_duration(age)
     result["source"] = source
 
-    # -- Blocked is checked before staleness ----------------------------------
+    # -- Blocked is checked before staleness -----------------------------------
     if (
         http_status == 503
         and response_body
@@ -177,7 +173,7 @@ def coins_check(
             print(json.dumps(result, indent=2))
         return EXIT_BLOCKED, result
 
-    # -- Stale ----------------------------------------------------------------
+    # -- Stale -----------------------------------------------------------------
     if age > max_age:
         result["status"] = "stale"
         result["exit_code"] = EXIT_STALE
@@ -187,7 +183,7 @@ def coins_check(
             print(json.dumps(result, indent=2))
         return EXIT_STALE, result
 
-    # -- Fresh ----------------------------------------------------------------
+    # -- Fresh -----------------------------------------------------------------
     result["status"] = "fresh"
     result["exit_code"] = EXIT_FRESH
     result["stale"] = False
@@ -241,7 +237,7 @@ def main():
         "--response-body",
         type=str,
         default=None,
-        help="HTTP response body (503 detection)",
+        help="HTTP response body (503 detects blocked)",
     )
     parser.add_argument(
         "--json",
@@ -251,7 +247,7 @@ def main():
 
     args = parser.parse_args()
 
-    # -- Usage validation -----------------------------------------------------
+    # -- Usage validation ------------------------------------------------------
     if not args.coins_check:
         if args.json:
             print(json.dumps({
@@ -274,7 +270,7 @@ def main():
             print("Error: --max-age must be non-negative", file=sys.stderr)
         sys.exit(EXIT_USAGE)
 
-    # -- Run check ------------------------------------------------------------
+    # -- Run check -------------------------------------------------------------
     exit_code, result = coins_check(
         server_age=args.server_age,
         db_updated_at=args.db_updated_at,
