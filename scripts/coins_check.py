@@ -16,6 +16,8 @@ Parsing order:
        local clock skew cannot affect the result
     3. local clock (COINS_LOCAL_AGE), last resort
     -> no usable timestamp -> exit 2
+    -> a negative delta from step 2 (the two server-side clocks disagree)
+       is unusable, not fresh
 
 JSON status vocabulary:
     fresh, stale, unreadable-timestamp, blocked, harness-error,
@@ -89,7 +91,10 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
             pass
 
     # 2. DB updatedAt against the response Date header. Both timestamps come
-    #    from the server side, so the local clock is not involved.
+    #    from the server side, so the local clock is not involved. The delta is
+    #    left signed: if it is negative the row was updated after the response
+    #    (or the two server clocks disagree), so abs() would manufacture a
+    #    plausible duration out of an untrustworthy measurement.
     if db_updated_at is not None and response_date is not None:
         try:
             if isinstance(db_updated_at, str):
@@ -103,7 +108,7 @@ def parse_age(server_age=None, db_updated_at=None, response_date=None):
                 resp_ts = response_date
             if db_ts.tzinfo is None:
                 db_ts = db_ts.replace(tzinfo=timezone.utc)
-            return int(abs((resp_ts - db_ts).total_seconds())), "updated_at_vs_date"
+            return _non_negative((resp_ts - db_ts).total_seconds(), "updated_at_vs_date")
         except (TypeError, ValueError, AttributeError):
             pass
 
