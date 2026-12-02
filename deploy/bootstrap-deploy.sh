@@ -119,6 +119,8 @@ usage: $PROG <install|upgrade|verify|recon> <node>
             table drops, connectors re-registered under the same names
   verify    run this node's share of the common checks ('make verify')
   recon     read-only drift report ('make recon')
+  gate      pre-deploy gate on its own: selftests, explorer, coins, worst
+            severity wins; install and upgrade run it before anything else
 
   <node>    node name; the connector files are deploy/connectors/source-mariadb-<node>.json,
             deploy/connectors/sink-<node>-mutable.json and sink-<node>-ledger.json
@@ -356,6 +358,20 @@ cmd_deploy() {
 
   printf '== %s node %s ==\n' "$MODE" "$NODE"
 
+  # The pre-deploy gate comes before anything that touches a node. A gate that
+  # ran and failed (1/2/3/64) stops the deploy with its own code; 0 proceeds,
+  # and 4 NOT RUN proceeds too, because a gate that is not deposited has not
+  # failed and its absence is reported in the final summary instead.
+  run_gate
+  rc=$?
+  case $rc in
+    0|"$E_NOTRUN") ;;
+    *)
+      printf '== gate: %s; nothing was changed ==\n' "$(rc_name "$rc")" >&2
+      return "$rc"
+      ;;
+  esac
+
   preflight
   rc=$?
   if [ "$rc" -ne "$E_PASS" ]; then
@@ -494,10 +510,56 @@ cmd_recon() {
   return "$rc"
 }
 
+# -------------------------------------------------------- pre-deploy gate
+
+# The pre-deploy gate is main's: selftests, then the explorer check, then the
+# coins check, with the highest-severity child code as the result. Its
+# implementation is scripts/gate.py in this repository; when that file is not
+# here, the machine-side commands the earlier bootstrap-deploy.sh called
+# (/opt/scripts/*.sh) are used instead, and with neither present the gate
+# reports NOT RUN (4).
+run_gate() {
+  local script=$ROOT_DIR/scripts/gate.py code codes=() cmd rc
+
+  printf '== pre-deploy gate ==\n'
+
+  if [ -f "$script" ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+      blocked 'python3 is missing; cannot run scripts/gate.py'
+      printf '== gate: %s ==\n' "$(rc_name "$E_BLOCKED")" >&2
+      return "$E_BLOCKED"
+    fi
+    python3 "$script"
+    rc=$(norm "$?")
+    printf '== gate: %s ==\n' "$(rc_name "$rc")" >&2
+    return "$rc"
+  fi
+
+  if [ -x /opt/scripts/selftest.sh ]; then
+    for cmd in /opt/scripts/selftest.sh /opt/scripts/explorer.sh /opt/scripts/coins-check.sh; do
+      if [ -x "$cmd" ]; then
+        bash "$cmd"
+        code=$(norm "$?")
+      else
+        note "$cmd: NOT RUN -- not executable"
+        code=$E_NOTRUN
+      fi
+      codes+=("$code")
+    done
+    rc=$(worst "${codes[@]}")
+    printf '== gate: %s ==\n' "$(rc_name "$rc")" >&2
+    return "$rc"
+  fi
+
+  note 'gate: NOT RUN -- neither scripts/gate.py nor /opt/scripts/selftest.sh is present'
+  printf '== gate: %s ==\n' "$(rc_name "$E_NOTRUN")" >&2
+  return "$E_NOTRUN"
+}
+
 # ---------------------------------------------------------------------- main
 
 case $MODE in
-  install|upgrade|verify|recon) ;;
+  install|upgrade|verify|recon|gate) ;;
   ''|-h|--help|help)
     usage
     exit "$E_USAGE"
@@ -526,5 +588,6 @@ case $MODE in
   install|upgrade) cmd_deploy ;;
   verify) cmd_verify ;;
   recon) cmd_recon ;;
+  gate) run_gate ;;
 esac
 exit $?

@@ -251,7 +251,8 @@ From the repo root, with `deploy/secrets.env` in place. Deploy commands go throu
 exit `0` or `2`, so it is not what you judge the deposit by.
 
 ```sh
-deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, nothing executed on a node
+deploy/deploy gate    NODE=<node>   # pre-deploy gate: worst of selftests, explorer, coins
+deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, given a gate that passed or did not run
 deploy/deploy upgrade NODE=<node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
 deploy/deploy verify  NODE=<node>   # 4 NOT RUN   -- placeholders, and recon 0 or 4; see below
 deploy/deploy recon   NODE=<node>   # 4 NOT RUN   -- checker not deposited; 0 clean / 1 drift once it is
@@ -261,6 +262,13 @@ The node goes in as `NODE=<node>`; a bare positional node is a usage error (`64`
 
 What each code means here:
 
+- `gate` is the pre-deploy gate `main` landed: `scripts/gate.py` runs selftests, the explorer
+  check and the coins check, then exits with the highest-severity child code. `install` and
+  `upgrade` run it before preflight and stop with its code when it reports `1`, `2`, `3` or
+  `64`; `0` and `4` let them continue. On this tree today the gate reports `2` — `pytest` is
+  not installed, `scripts/explorer_check.py` does not exist and the coins check cannot read a
+  timestamp — so `install` and `upgrade` report `2` here. That is the gate's own verdict, not
+  a deposit failure; satisfy its three checks and they reach the codes below.
 - `4 NOT RUN` on `install`, `upgrade` and `verify` is the pass condition for this checklist:
   the deposit is complete and nothing has run against a node yet. Both documented paths are
   covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.

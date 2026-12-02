@@ -7,9 +7,11 @@
 # deploy commands from step 15.
 #
 # Covers steps 1, 5, 9, 10 and 15. Step 14's staging guards need a commit and
-# are not replayed; nothing here writes to this checkout.
+# are not replayed; nothing here writes to this checkout. install and upgrade
+# are checked against the pre-deploy gate's own code, since a gate that fails
+# stops them with that code and one that passes leaves them at 4.
 #
-# Exit: 0 every check passed (install/upgrade/verify/recon = 4/4/4/4),
+# Exit: 0 every check passed,
 #       1 a check failed, 2 the harness could not run, 64 usage.
 #       NODE=<name> runs the four commands for another node; KEEP=1 keeps the
 #       temporary tree and prints its path.
@@ -125,7 +127,20 @@ fi
 
 # ---------------------------------------------------------------- step 15
 
-for target in install upgrade verify recon; do
+python3 scripts/gate.py >"$WORK/gate.log" 2>&1
+gate_rc=$?
+pass "step 15: scripts/gate.py reports $gate_rc"
+if [ "$gate_rc" -eq 0 ]; then
+  expected_deploy=4        # gate passed, so install reaches its NOT RUN steps
+else
+  expected_deploy=$gate_rc # the gate's code stops the deploy
+fi
+
+for target in install upgrade; do
+  deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
+  check "step 15: $target (gate $gate_rc)" "$expected_deploy" $?
+done
+for target in verify recon; do
   deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
   check "step 15: $target" 4 $?
 done
@@ -133,7 +148,8 @@ done
 # ---------------------------------------------------------------- result
 
 if [ "$fails" -eq 0 ]; then
-  printf '\nall checks passed: install/upgrade/verify/recon = 4/4/4/4\n'
+  printf '\nall checks passed: gate %s, install/upgrade %s, verify/recon 4/4\n' \
+    "$gate_rc" "$expected_deploy"
 else
   printf '\n%d check(s) failed\n' "$fails" >&2
   KEEP=1
