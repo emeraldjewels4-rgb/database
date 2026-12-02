@@ -53,16 +53,16 @@ no runtime state and no database dumps are stored here.
 ### Key Design Elements
 - **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
 - **MariaDB per node**: `ledger_entries` (insert-only), `cached_balance` (trigger-maintained), `origin_node` includes `x10`
-- **Kafka Connect**: Debezium source (drops `origin_node` events from other nodes), JDBC sinks (upsert for mutable, insert-only for `ledger_entries`), `OriginNodePredicate` fails closed on null/unknown origin
+- **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert for mutable, insert-only for `ledger_entries`); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
 - **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
-- **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `4` unreachable, `64` usage; stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is invalid
+- **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `64` usage (this script never emits `4`; that is a gate-level code); stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is valid (fresh)
 - **Pre-deploy gate**: selftests → explorer → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`
-- **Debezium sources**: must drop events whose `origin_node` is the other node
-- **JDBC sinks**: upsert for mutable tables, insert-only for `ledger_entries`, DLQ, prefix-stripping `RegexRouter`
-- **`apply_consumer.py`**: treats `transactions` as mutable, excludes immutable columns, retries failed applies, lazy connections, whitelists tables
-- **`x10_push.php`**: prepared statements, omits `id`, checks errors, wraps batches in transactions
-- **Test table**: 80 rows (1–80); rows 7, 56 corrected; 16–27 = `1`; 33–40 = `3`; harness-error, not-run, invalid-usage rows added
-- **Runbook**: one-page operator checklist; pointers to the database-options commands and README cPanel section
+- **Debezium source**: strips `origin_node` from every event via `RemoveField$SPECIFIED`; dropping other nodes' events is not implemented, and `OriginNodePredicate` is not referenced anywhere
+- **JDBC sinks**: upsert for mutable tables, insert-only for `ledger_entries`, prefix-stripping `RegexRouter`; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
+- **`apply_consumer.py`**: `INSERT IGNORE` for `ledger_entries`, upsert for `accounts`/`settings`; strips `origin_node` and `created_at`; one commit per record; not runnable as committed (`psycopg2` import vs `mysql.connector`, `main()` is a stub)
+- **`x10_push.php`**: prepared statements, omits `id`, wraps batches in a transaction with rollback on exception; not runnable as committed (duplicate `<?php`, `$records` undefined)
+- **Tests**: `scripts/test_coins_check.py` (pytest) covers age-source parsing, the exit codes and statuses above, and the floor-to-zero case; there is no 80-row fixture table in this repository
+- **Runbook**: one-page operator checklist; pointers to the database-options commands; this README has no cPanel section
 
 ## Install, upgrade, update
 
