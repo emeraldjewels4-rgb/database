@@ -91,7 +91,7 @@ curl -X POST -H "Content-Type: application/json" \
       "database.history.kafka.bootstrap.servers": "localhost:9072",
       "database.history.kafka.topic": "schema-changes-fiatgodx"
     }
-  }'\
+  }'
 
 # Create sink connector (JDBC, mutable tables)
 curl -X POST -H "Content-Type: application/json" \
@@ -99,12 +99,14 @@ curl -X POST -H "Content-Type: application/json" \
   -d '{
     "name": "jdbc-sink-mutable-1",
     "config": {
-      "connector.class": "io.confluent.jdbc.JdbcSinkConnector",
+      "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
       "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
       "connection.user": "scan",
       "connection.password": "PASSWORD",
       "insert.mode": "upsert",
-      "table.whitelist": "accounts,settings",
+      "pk.mode": "record_key",
+      "pk.fields": "",
+      "topics": "fiatgodx.accounts,fiatgodx.settings",
       "transforms": "route,stripPrefix",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
@@ -113,7 +115,7 @@ curl -X POST -H "Content-Type: application/json" \
       "transforms.stripPrefix.regex": "fiatgodx\\.",
       "transforms.stripPrefix.replacement": ""
     }
-  }'\
+  }'
 
 # Create sink connector (JDBC, ledger_entries insert-only)
 curl -X POST -H "Content-Type: application/json" \
@@ -121,12 +123,12 @@ curl -X POST -H "Content-Type: application/json" \
   -d '{
     "name": "jdbc-sink-ledger-1",
     "config": {
-      "connector.class": "io.confluent.jdbc.JdbcSinkConnector",
+      "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
       "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
       "connection.user": "scan",
       "connection.password": "PASSWORD",
       "insert.mode": "insert",
-      "table.whitelist": "ledger_entries",
+      "topics": "fiatgodx.ledger_entries",
       "transforms": "route,stripPrefix",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
@@ -135,8 +137,13 @@ curl -X POST -H "Content-Type: application/json" \
       "transforms.stripPrefix.regex": "fiatgodx\\.",
       "transforms.stripPrefix.replacement": ""
     }
-  }'\
+  }'
 ```
+
+The sinks select tables through `topics`: the JDBC sink has no `table.whitelist` property
+(that is a source-side property), so the topic list is what bounds which tables it writes.
+For the upserting sink, `pk.mode: record_key` with an empty `pk.fields` uses every field of the
+record key, which satisfies the connector's upsert requirement without naming per-table keys.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |

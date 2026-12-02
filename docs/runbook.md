@@ -92,9 +92,11 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `origin_node` — it strips the field from every event; it does **not** drop another node's
   events. Its `database.history.kafka.topic` is `"schema-changes fiatgodx"`, which contains a
   space and is not a legal topic name.
-- Sinks: `sink-ledger.json` uses `insert.mode: insert` on `ledger_entries`; `sink-mutable.json`
-  uses `insert.mode: upsert` on `accounts,settings` and sets `update.key: id`, which is not a
-  JDBC sink property — primary-key handling needs `pk.mode`/`pk.fields`, and neither is set.
+- Sinks: `sink-ledger.json` uses `insert.mode: insert` on `fiatgodx.ledger_entries`;
+  `sink-mutable.json` uses `insert.mode: upsert` on `fiatgodx.accounts`/`fiatgodx.settings` with
+  `pk.mode: record_key` and an empty `pk.fields`, so every field of the record key is used as the
+  primary key. Both select their topics with `topics`: the JDBC sink has no `table.whitelist`
+  (that is a source-side property), so the table whitelist an earlier revision set had no effect.
   Both apply RegexRouter transforms that strip a `fiatgodx.` prefix.
 - **No DLQ is configured.** `dlq.topic.name` is not a connector setting, and no connector sets
   `errors.tolerance` or `errors.deadletterqueue.topic.name`.
