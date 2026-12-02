@@ -171,6 +171,25 @@ suffix_for() {
 
 declare -A SECRET=()
 
+# The value a secrets.env line carries, with surrounding whitespace and one
+# layer of matching quotes removed. The quotes are a delimiter only when the
+# pair wraps the whole value, so abc"def keeps its quote. A pair that exposes
+# nothing but whitespace ("   ", or '') is empty, and check_secrets rejects it
+# like any other blank: a quoted blank is not a three-character secret.
+value_of() {
+  local value=$1
+  value=${value#"${value%%[![:space:]]*}"}
+  value=${value%"${value##*[![:space:]]}"}
+  case $value in
+    \"*\"|\'*\')
+      value=${value:1:${#value}-2}
+      value=${value#"${value%%[![:space:]]*}"}
+      value=${value%"${value##*[![:space:]]}"}
+      ;;
+  esac
+  printf '%s' "$value"
+}
+
 load_secrets() {
   local line key value
   [ -f "$SECRETS_FILE" ] || return 1
@@ -182,7 +201,7 @@ load_secrets() {
       *) continue ;;
     esac
     key=${line%%=*}
-    value=${line#*=}
+    value=$(value_of "${line#*=}")
     key=${key//[[:space:]]/}
     [ -n "$key" ] || continue
     SECRET[$key]=$value

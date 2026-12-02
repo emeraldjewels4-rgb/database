@@ -78,6 +78,10 @@ cp deploy/secrets.env.example deploy/secrets.env
 check "step 1: cp deploy/secrets.env.example exits 0" 0 $?
 sed -i -E '/^[A-Z_]+=/ s/=.*/=placeholder/' deploy/secrets.env
 sed -i 's/^RECON_SCHEDULE_MINS=placeholder/RECON_SCHEDULE_MINS=15/' deploy/secrets.env
+# The example's last line carries no trailing newline and sed keeps it that
+# way; without this, the first probe below would be appended to it instead
+# of starting a line of its own.
+[ -n "$(tail -c 1 deploy/secrets.env)" ] && printf '\n' >> deploy/secrets.env
 
 out=$(git check-ignore -v deploy/secrets.env)
 check "step 1: git check-ignore exits 0" 0 $?
@@ -87,6 +91,24 @@ case $out in
 esac
 check "step 1: git status --porcelain prints nothing" "" \
   "$(git status --porcelain -- deploy/secrets.env)"
+
+# --- step 1: a quoted blank is not a value ----------------------------------
+# load_secrets trims surrounding whitespace and one layer of matching quotes,
+# and check_secrets rejects whatever is empty after that. Each probe appends its
+# line (the last assignment wins), removes it again, and goes through
+# deploy/deploy install: the real preflight and loader, not a copy of them.
+probe_secret() { # raw value, label, expected exit code
+  printf 'MYSQL_PASSWORD=%s\n' "$1" >> deploy/secrets.env
+  deploy/deploy install NODE="$NODE" >"$WORK/secrets-probe.log" 2>&1
+  check "step 1: $2" "$3" $?
+  sed -i '$d' deploy/secrets.env
+}
+probe_secret "''" 'a quoted empty MYSQL_PASSWORD is BLOCKED (3)' 3
+probe_secret '" "' 'a quoted blank MYSQL_PASSWORD is BLOCKED (3)' 3
+probe_secret '   ' 'a whitespace-only MYSQL_PASSWORD is BLOCKED (3)' 3
+probe_secret '"s3cret"' 'a quoted MYSQL_PASSWORD still passes preflight' 4
+probe_secret "'p a s s'" 'a quoted MYSQL_PASSWORD with spaces still passes' 4
+probe_secret 'abc"def' 'an interior quote is not a quoting pair' 4
 
 # ---------------------------------------------------------------- step 5
 
