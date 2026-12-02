@@ -28,7 +28,7 @@ no runtime state and no database dumps are stored here.
   connectors/
     source-mariadb.json        Debezium source (one set for the project)
     sink-mutable.json          JDBC sink, mutable tables
-    sink-ledger.json           JDBC sink, insert-only ledger
+    sink-ledger.json           JDBC sink, insert-only ledger (deletes filtered out)
     # password fields are placeholders; the operator substitutes the
     # CONNECT_*_DB_PASSWORD values from deploy/secrets.env at registration
     source-mariadb-<node>.json and sink-<node>-{mutable,ledger}.json also accepted
@@ -36,7 +36,7 @@ no runtime state and no database dumps are stored here.
   cron.d/recon-wrapper         machine-side cron entry
   logrotate.d/recon-wrapper    rotation for /var/log/recon.log
 /sql
-  schema.sql                   insert-only ledger_entries + trigger-maintained cached_balance
+  schema.sql                   ledger_entries + cached_balance maintained by an insert trigger
   verify-keys.sql              read-only primary-key probe for the captured tables
 /scripts
   apply_consumer.py            sink-side applier (mutable vs insert-only tables)
@@ -53,13 +53,13 @@ no runtime state and no database dumps are stored here.
 
 ### Key Design Elements
 - **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
-- **MariaDB per node**: `ledger_entries` (insert-only), `cached_balance` (trigger-maintained), `origin_node` includes `x10`
-- **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert for mutable, insert-only for `ledger_entries`); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
+- **MariaDB per node**: `ledger_entries` (insert-only rows; the ledger sink drops delete events and tombstones, so replication never removes one), `cached_balance` (trigger-maintained on insert only), `origin_node` includes `x10`
+- **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert + `delete.enabled` for mutable; insert-only for `ledger_entries`, whose deletes are filtered out); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
 - **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
 - **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `64` usage (this script never emits `4`; that is a gate-level code); stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is valid (fresh)
 - **Pre-deploy gate**: selftests → explorer → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`
 - **Debezium source**: strips `origin_node` from every event via `RemoveField$SPECIFIED`; dropping other nodes' events is not implemented, and `OriginNodePredicate` is not referenced anywhere
-- **JDBC sinks**: `unwrap` (`ExtractNewRecordState`, `delete.handling.mode: drop`) then prefix-stripping `RegexRouter`; upsert for mutable tables, insert-only for `ledger_entries`; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
+- **JDBC sinks**: `unwrap` (`ExtractNewRecordState`, `delete.handling.mode: drop`) then prefix-stripping `RegexRouter`; the mutable sink keeps tombstones (`drop.tombstones: false`) with `delete.enabled`, the ledger sink drops them (`drop.tombstones: true`) and stays insert-only — a delete never reaches or overwrites a ledger row; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
 - **`apply_consumer.py`**: `INSERT IGNORE` for `ledger_entries`, upsert for `accounts`/`settings`; strips `origin_node` and `created_at`; one commit per record; not runnable as committed (`psycopg2` import vs `mysql.connector`, `main()` is a stub)
 - **`x10_push.php`**: prepared statements, omits `id`, wraps batches in a transaction with rollback on exception; not runnable as committed (duplicate `<?php`, `$records` undefined)
 - **Tests**: `scripts/test_coins_check.py` (pytest) covers age-source parsing, the exit codes and statuses above, and the floor-to-zero case; there is no 80-row fixture table in this repository

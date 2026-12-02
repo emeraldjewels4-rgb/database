@@ -88,7 +88,7 @@ curl -X POST -H "Content-Type: application/json" \
       "database.server.id": "10063",
       "database.server.name": "fiatgodx",
       "plugin.name": "mysql",
-      "tombstones.on.delete": "false",
+      "tombstones.on.delete": "true",
       "transforms": "dropOrigin",
       "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
       "transforms.dropOrigin.spec": "origin_node",
@@ -100,7 +100,7 @@ curl -X POST -H "Content-Type: application/json" \
 # Create sink connector (JDBC, mutable tables)
 curl -X POST -H "Content-Type: application/json" \
   http://connect:8083/connectors \
-  -d '-d '{
+  -d '{
     "name": "jdbc-sink-mutable-1",
     "config": {
       "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
@@ -110,9 +110,11 @@ curl -X POST -H "Content-Type: application/json" \
       "insert.mode": "upsert",
       "pk.mode": "record_key",
       "pk.fields": "",
+      "delete.enabled": "true",
       "topics": "fiatgodx.accounts,fiatgodx.settings",
       "transforms": "unwrap,route,stripPrefix",
       "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+      "transforms.unwrap.drop.tombstones": "false",
       "transforms.unwrap.delete.handling.mode": "drop",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
@@ -121,12 +123,12 @@ curl -X POST -H "Content-Type: application/json" \
       "transforms.stripPrefix.regex": "fiatgodx\\.",
       "transforms.stripPrefix.replacement": ""
     }
-  }''
+  }'
 
-# Create sink connector (JDBC, ledger_entries insert-only)
+# Create sink connector (JDBC, ledger_entries insert-only; deletes filtered out)
 curl -X POST -H "Content-Type: application/json" \
   http://connect:8083/connectors \
-  -d '-d '{
+  -d '{
     "name": "jdbc-sink-ledger-1",
     "config": {
       "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
@@ -137,6 +139,7 @@ curl -X POST -H "Content-Type: application/json" \
       "topics": "fiatgodx.ledger_entries",
       "transforms": "unwrap,route,stripPrefix",
       "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+      "transforms.unwrap.drop.tombstones": "true",
       "transforms.unwrap.delete.handling.mode": "drop",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
@@ -145,23 +148,41 @@ curl -X POST -H "Content-Type: application/json" \
       "transforms.stripPrefix.regex": "fiatgodx\\.",
       "transforms.stripPrefix.replacement": ""
     }
-  }''
+  }'
 ```
 
 The sinks select tables through `topics`: the JDBC sink has no `table.whitelist` property
 (that is a source-side property), so the topic list is what bounds which tables it writes.
-The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
-record key — which the connector requires for `insert.mode: upsert`. Both sinks run
-`ExtractNewRecordState` first (`transforms.unwrap.type`), because Debezium publishes the row
-inside an envelope (`before`, `after`, `op`) and the JDBC sink has no column of those names; the
-transform hands the sink the row itself, which the two `RegexRouter` transforms then rename.
-`transforms.unwrap.delete.handling.mode: drop` makes the transform discard delete events. Neither
-sink enables `delete.enabled` and the source sets `tombstones.on.delete: false`, so no tombstone
-reaches a sink, and a delete is not applied at the target: the source loses the row, the target
-keeps it, and the two sides diverge. That is the intended state until delete propagation is
-designed; nothing here reproduces a delete. Compaction does not change it, but that point is
-conditional: it only applies to a compacted topic, and no `cleanup.policy` or
-`delete.retention.ms` is configured in this repository.
+Both sinks run the same three transforms in the same order: `unwrap`, `route`, `stripPrefix`.
+`unwrap` is Debezium's `io.debezium.transforms.ExtractNewRecordState`, and it is what makes the
+sink see a row at all — without it the value is the change-event envelope (`before`, `after`,
+`op`, `source`, and so on) and no column name matches. `delete.handling.mode: drop` applies to
+both: it discards the delete change event, whose value would otherwise be the before-image.
+
+The two sinks then differ, because the tables differ in kind:
+
+- `sink-mutable.json` keeps the tombstone (`drop.tombstones: false`) and sets `delete.enabled:
+  true`. The tombstone is the only record that says "delete", so it becomes a `DELETE` by primary
+  key and an `accounts`/`settings` removal reaches every node.
+- `sink-ledger.json` drops the tombstone too (`drop.tombstones: true`) and therefore sets neither
+  `delete.enabled` nor `pk.mode`. `ledger_entries` stays insert-only: the ledger sink sees inserts
+  and updates only, never a delete, so an audit row cannot be removed or overwritten by
+  replication. The cost is divergence — a row deleted on its origin stays in the other nodes'
+  ledgers, and reconciliation has to expect that difference instead of treating it as drift.
+
+Compaction is **conditional**: the tombstone is what would let a compacted topic drop the key, but
+no `cleanup.policy` or `delete.retention.ms` is set in this repository, so whether and when such a
+key is purged is decided outside it.
+
+Only the mutable sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
+record key — which the connector requires for `insert.mode: upsert` and which `delete.enabled`
+requires in turn; it also sets `delete.enabled: true`, so its tombstone becomes a `DELETE` by
+primary key. The ledger sink sets neither, and its `insert.mode` stays `insert`: with the
+tombstone dropped before it, `ledger_entries` sees inserts and updates only, so no replicated
+record can overwrite or remove an audit row. `sql/schema.sql` has no `AFTER DELETE` trigger: a
+ledger row records that money moved, so a wrong entry is corrected by inserting a reversal row
+(`amount = -original_amount`), which `balance_after_insert` applies and which every node receives
+through the normal insert path.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |
