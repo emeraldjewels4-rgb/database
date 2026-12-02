@@ -1,18 +1,18 @@
 #!/bin/bash
-# deploy/dry-run.sh — replay deploy/DEPOSIT.md against a throwaway deposit
+# deploy/dry-run.sh — replay deploy/DEPOSIT.md against this repository
 #
-# Copies this checkout to a temporary directory, lays down what the checklist
-# deposits (one connector triple per node, the script and doc files, and
-# deploy/secrets.env from the example), then runs the checks the checklist
-# names and the four deploy commands.
+# Copies this checkout to a temporary directory, writes deploy/secrets.env from
+# the example, then runs the checks DEPOSIT.md names against the deposit as it
+# stands here — no stub files and no invented connector names — plus the four
+# deploy commands from step 15.
 #
-# Covers steps 1, 5, 7, 9, 10 and 15 of DEPOSIT.md. Step 14's staging guards
-# are not replayed: they need a commit, and nothing here writes to this
-# checkout.
+# Covers steps 1, 5, 9, 10 and 15. Step 14's staging guards need a commit and
+# are not replayed; nothing here writes to this checkout.
 #
-# Exit: 0 every check passed, 1 a check failed, 2 the harness could not run,
-#       64 usage. NODE=<name> builds the deposit for another node; KEEP=1
-#       keeps the temporary tree and prints its path.
+# Exit: 0 every check passed (install/upgrade/verify/recon = 4/4/4/4),
+#       1 a check failed, 2 the harness could not run, 64 usage.
+#       NODE=<name> runs the four commands for another node; KEEP=1 keeps the
+#       temporary tree and prints its path.
 
 set -u
 
@@ -28,9 +28,9 @@ case ${1:-} in
 esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
-NODE=${NODE:-dryrun}
+NODE=${NODE:-linux}
 
-for tool in git tar python3; do
+for tool in git tar; do
   command -v "$tool" >/dev/null 2>&1 || {
     printf 'HARNESS ERROR: %s is not installed\n' "$tool" >&2
     exit 2
@@ -62,41 +62,6 @@ tar --exclude=./.git --exclude=./node_modules --exclude=./deploy/secrets.env \
 }
 
 cd "$WORK" || exit 2
-
-# ---------------------------------------------------------------- deposit
-
-mkdir -p deploy/connectors scripts/cron scripts/logrotate
-
-# The checklist names one triple per node. Files left from an earlier layout
-# do not match those names and would also break the step 5 count.
-rm -f deploy/connectors/source-mariadb.json \
-      deploy/connectors/sink-mutable.json \
-      deploy/connectors/sink-ledger.json
-
-printf '{"name":"source-mariadb-%s","origin_node":"%s"}\n' "$NODE" "$NODE" \
-  > "deploy/connectors/source-mariadb-$NODE.json"
-printf '{"name":"sink-%s-mutable"}\n' "$NODE" > "deploy/connectors/sink-$NODE-mutable.json"
-printf '{"name":"sink-%s-ledger"}\n' "$NODE" > "deploy/connectors/sink-$NODE-ledger.json"
-
-printf '# Database options\ncreate / user / grant / ingest / refresh / verify commands\n' \
-  > deploy/DATABASE-OPTIONS.md
-
-printf 'import sys\nsys.exit(0)\n' > scripts/recon_check.py
-
-LOG=$WORK/recon.log
-cat > scripts/cron/recon-wrapper.sh <<EOF
-#!/bin/sh
-set -u
-here=\$(cd "\$(dirname "\$0")" && pwd)
-. "\$here/../../deploy/secrets.env"
-[ "\${RECON_SCHEDULE_MINS:-0}" -gt 0 ] || exit 4
-python3 "\$here/../recon_check.py" >> "$LOG" 2>&1
-EOF
-chmod +x scripts/cron/recon-wrapper.sh
-
-printf '%s {\n  weekly\n  rotate 4\n  missingok\n  su %s %s\n}\n' \
-  "$LOG" "$(id -un)" "$(id -gn)" > scripts/logrotate/recon
-
 git init -q
 git add -A
 
@@ -118,57 +83,59 @@ check "step 1: git status --porcelain prints nothing" "" \
 
 # ---------------------------------------------------------------- step 5
 
-nodes=$(ls deploy/connectors/*-*.json 2>/dev/null | wc -l)
-check "step 5: connector count for one node" 3 "$nodes"
-
-# ---------------------------------------------------------------- step 7
-
-deploy/deploy recon NODE="$NODE" >"$WORK/recon-direct.log" 2>&1
-check "step 7: recon passes recon_check.py's code through" 0 $?
+count=$(ls deploy/connectors/*.json 2>/dev/null | wc -l)
+check "step 5: connector count is a whole number of triples" 0 "$((count % 3))"
+if [ "$count" -ge 3 ]; then
+  pass "step 5: connector count is $count (3 per node set)"
+else
+  fail "step 5: connector count is $count, want at least 3"
+fi
 
 # ---------------------------------------------------------------- step 9
 
-test -x scripts/cron/recon-wrapper.sh
-check "step 9: test -x scripts/cron/recon-wrapper.sh" 0 $?
+test -x scripts/recon-wrapper.sh
+check "step 9: test -x scripts/recon-wrapper.sh" 0 $?
 
-python3 scripts/recon_check.py >/dev/null 2>&1
-alone=$?
-wrapped_err=$( cd / && "$WORK/scripts/cron/recon-wrapper.sh" 2>&1 >/dev/null )
-wrapped=$?
-check "step 9: wrapper run from / returns recon's code" "$alone" "$wrapped"
-case $wrapped_err in
-  *secrets*) fail "step 9: wrapper could not read deploy/secrets.env from /" ;;
-  *) pass "step 9: wrapper reads deploy/secrets.env without the cwd" ;;
-esac
+RECON_CONFIG="$WORK/no-such-config" RECON_LOG="$WORK/recon.log" \
+  scripts/recon-wrapper.sh >/dev/null 2>&1
+check "step 9: wrapper fails closed (2) without its config" 2 $?
 
-if grep -qE '\|[[:space:]]*(tee|cat)' scripts/cron/recon-wrapper.sh; then
-  fail "step 9: wrapper pipes recon through tee/cat without pipefail"
+if grep -qE '\|[[:space:]]*(tee|cat)' scripts/recon-wrapper.sh; then
+  fail "step 9: wrapper pipes the check through tee/cat"
 else
-  pass "step 9: wrapper logs by redirection, not through a pipe"
+  pass "step 9: wrapper passes the check's code, not a logger's"
 fi
 
 # ---------------------------------------------------------------- step 10
 
-wrapper_log=$(grep -oE '/[^" ]*\.log' scripts/cron/recon-wrapper.sh | head -n 1)
-rotate_log=$(grep -oE '^/[^ ]*\.log' scripts/logrotate/recon | head -n 1)
+wrapper_log=$(sed -n 's/.*RECON_LOG:-\([^}]*\)}.*/\1/p' scripts/recon-wrapper.sh | head -n 1)
+rotate_log=$(grep -oE '^/[^ ]*\.log' deploy/logrotate.d/recon-wrapper | head -n 1)
 check "step 10: logrotate path matches the wrapper's log path" "$wrapper_log" "$rotate_log"
+
+if grep -qE '^[0-9*].*root [^ ]*recon-wrapper\.sh' deploy/cron.d/recon-wrapper; then
+  pass "step 10: cron entry calls the wrapper as root"
+else
+  fail "step 10: cron entry does not run the wrapper as root"
+fi
+if grep -qE 'create 0640 root adm' deploy/logrotate.d/recon-wrapper; then
+  pass "step 10: rotated log is recreated as root, the cron user"
+else
+  fail "step 10: logrotate does not recreate the log as the cron user"
+fi
 
 # ---------------------------------------------------------------- step 15
 
-for target in install upgrade verify; do
+for target in install upgrade verify recon; do
   deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
   check "step 15: $target" 4 $?
 done
-deploy/deploy recon NODE="$NODE" >"$WORK/recon.log" 2>&1
-check "step 15: recon" 0 $?
 
 # ---------------------------------------------------------------- result
 
 if [ "$fails" -eq 0 ]; then
-  printf '\nall checks passed: install/upgrade/verify/recon = 4/4/4/0\n'
+  printf '\nall checks passed: install/upgrade/verify/recon = 4/4/4/4\n'
 else
   printf '\n%d check(s) failed\n' "$fails" >&2
-  printf 'logs from the last run are in %s\n' "$WORK" >&2
   KEEP=1
 fi
 [ "${KEEP:-0}" = 1 ] && printf 'scratch tree kept at %s\n' "$WORK"

@@ -122,6 +122,8 @@ usage: $PROG <install|upgrade|verify|recon> <node>
 
   <node>    node name; the connector files are deploy/connectors/source-mariadb-<node>.json,
             deploy/connectors/sink-<node>-mutable.json and sink-<node>-ledger.json
+            when the deposit carries one set per node, or the single-node
+            source-mariadb.json / sink-mutable.json / sink-ledger.json
 
 exit: 0 PASS, 1 FAIL, 2 HARNESS ERROR, 3 BLOCKED, 4 NOT RUN, 64 usage
 EOF
@@ -260,6 +262,22 @@ check_secrets() {
 
 # ----------------------------------------------------------------- preflight
 
+# A connector triple may be written per node (…-<node>.json) or once for the
+# whole project (source-mariadb.json, sink-mutable.json, sink-ledger.json). The
+# deposit in this repository uses the second form, so a node-specific filename
+# is preferred when present and otherwise the single set is used.
+connector_file() {
+  local per_node=$1 single=$2
+  [ -f "$ROOT_DIR/deploy/connectors/$per_node.json" ] && return 0
+  [ -f "$ROOT_DIR/deploy/connectors/$single.json" ] && return 0
+  return 1
+}
+
+db_options_file() {
+  [ -f "$ROOT_DIR/deploy/DATABASE-OPTIONS.md" ] || \
+    [ -f "$ROOT_DIR/docs/DATABASE-OPTIONS.md" ]
+}
+
 # Presence only: this asks whether the deposit has landed and whether the
 # untracked secrets file resolves for this node. It asserts nothing about a node.
 preflight() {
@@ -269,19 +287,30 @@ preflight() {
   check_suffix_collisions
   check_secrets
 
-  # Paths are the README's layout: sql/ at the root, but the worker properties and
-  # the connector configs live inside deploy/ alongside this script.
+  # sql/ sits at the root; the worker properties and connector configs live
+  # inside deploy/. The database-options command set is under deploy/ in the
+  # README's layout and under docs/ in the working project; both are accepted.
   for file in \
     sql/schema.sql \
-    deploy/connect-distributed.properties \
-    "deploy/connectors/source-mariadb-$NODE.json" \
-    "deploy/connectors/sink-$NODE-mutable.json" \
-    "deploy/connectors/sink-$NODE-ledger.json"
+    deploy/connect-distributed.properties
   do
     if [ ! -f "$ROOT_DIR/$file" ]; then
       problem "missing $file (pending deposit)"
     fi
   done
+
+  db_options_file || problem \
+    "missing deploy/DATABASE-OPTIONS.md or docs/DATABASE-OPTIONS.md (pending deposit)"
+
+  if ! connector_file "source-mariadb-$NODE" source-mariadb; then
+    problem "missing deploy/connectors/source-mariadb-$NODE.json or deploy/connectors/source-mariadb.json (pending deposit)"
+  fi
+  if ! connector_file "sink-$NODE-mutable" sink-mutable; then
+    problem "missing deploy/connectors/sink-$NODE-mutable.json or deploy/connectors/sink-mutable.json (pending deposit)"
+  fi
+  if ! connector_file "sink-$NODE-ledger" sink-ledger; then
+    problem "missing deploy/connectors/sink-$NODE-ledger.json or deploy/connectors/sink-ledger.json (pending deposit)"
+  fi
 
   if [ "$PROBLEMS" -gt 0 ]; then
     blocked "$PROBLEMS prerequisite(s) unresolved for node '$NODE'; nothing was changed"
@@ -299,7 +328,7 @@ step_database() {
   # from deploy/secrets.env. install creates an empty data directory's objects;
   # upgrade takes the schema-only path (additive migrations only, no drops).
   # The create/user/grant/ingest/refresh/verify command set lives in
-  # deploy/DATABASE-OPTIONS.md, which is not deposited yet.
+  # docs/DATABASE-OPTIONS.md (deploy/DATABASE-OPTIONS.md is accepted too).
   note "$PLACEHOLDER"
   note "  database: sql/schema.sql over MYSQL_HOST/MYSQL_PORT (mode: $MODE)"
   return "$E_NOTRUN"
@@ -318,7 +347,7 @@ step_connectors() {
   # by name from deploy/connectors/, under the same names on upgrade, restarting only
   # the affected connector.
   note "$PLACEHOLDER"
-  note "  connectors: source-mariadb-$NODE, sink-$NODE-mutable, sink-$NODE-ledger"
+  note "  connectors: the triplet in deploy/connectors/ (per node, or the single-node set)"
   return "$E_NOTRUN"
 }
 
@@ -379,7 +408,7 @@ CHECKS=(
 run_check() {
   case $1 in
     schema)
-      note 'schema: NOT RUN -- verify commands pending deploy/DATABASE-OPTIONS.md'
+      note 'schema: NOT RUN -- verify commands pending docs/DATABASE-OPTIONS.md'
       return "$E_NOTRUN"
       ;;
     connect-worker)
@@ -443,8 +472,17 @@ cmd_recon() {
   local script=$ROOT_DIR/scripts/recon_check.py rc
 
   printf '== recon node %s ==\n' "$NODE"
+  # The read-only checker is one of the pending-deposit items (see the header),
+  # so a run that does not exist yet is NOT RUN, the same code the install and
+  # upgrade steps report for their placeholders. BLOCKED is kept for a checker
+  # that is present but cannot be run.
   if [ ! -f "$script" ]; then
-    blocked 'scripts/recon_check.py missing (pending deposit); nothing was read'
+    note 'recon: NOT RUN -- scripts/recon_check.py is not in this repository, so no drift report was read'
+    printf '== recon: %s ==\n' "$(rc_name "$E_NOTRUN")" >&2
+    return "$E_NOTRUN"
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    blocked 'python3 is missing; cannot run scripts/recon_check.py'
     printf '== recon: %s ==\n' "$(rc_name "$E_BLOCKED")" >&2
     return "$E_BLOCKED"
   fi

@@ -32,15 +32,15 @@ the value column on the operator's machine only; do not write values into this f
 
 | Detail | Lands in | Agrees with | Value |
 | --- | --- | --- | --- |
-| Each node's name | the three `connectors/*-<node>-*.json` filenames | `origin_node` inside the source connector; `OriginNodePredicate` allowlist | |
+| Each node's name | the `connectors/*.json` filenames: one triple per node (`*-<node>-*.json`), or the single-node triplet the project ships today | `origin_node` inside the source connector; `OriginNodePredicate` allowlist | |
 | Each node's suffix: the node name uppercased, with `-` folded to `_` | the `<KEY>__<SUFFIX>` names in `deploy/secrets.env` | the connector filenames; one suffix per node, no two nodes folding to the same one | |
 | Connect worker listener / advertised host and port | `deploy/connect-distributed.properties` | `KAFKA_CONNECT_HOST` / `KAFKA_CONNECT_PORT` | |
 | Connect worker REST credentials | `deploy/secrets.env` (`KAFKA_CONNECT_*`) | worker's REST auth | |
-| Database endpoint used by bootstrap | `deploy/secrets.env` (`MYSQL_*`) | `deploy/DATABASE-OPTIONS.md` commands | |
-| Source DB endpoint per node | `deploy/secrets.env` (`CONNECT_SOURCE_DB_*`) | `connectors/source-mariadb-<node>.json` | |
-| Sink DB endpoints | `deploy/secrets.env` (`CONNECT_SINK_DB_*`) | `connectors/sink-<node>-mutable.json`, `connectors/sink-<node>-ledger.json` | |
+| Database endpoint used by bootstrap | `deploy/secrets.env` (`MYSQL_*`) | `docs/DATABASE-OPTIONS.md` commands | |
+| Source DB endpoint per node | `deploy/secrets.env` (`CONNECT_SOURCE_DB_*`) | `connectors/source-mariadb.json` (or `source-mariadb-<node>.json`) | |
+| Sink DB endpoints | `deploy/secrets.env` (`CONNECT_SINK_DB_*`) | `connectors/sink-mutable.json`, `connectors/sink-ledger.json` (or the per-node names) | |
 | x10 endpoint | `deploy/secrets.env` (`X10_*`) | `scripts/x10_push.php` | |
-| Recon cadence in minutes | `deploy/secrets.env` (`RECON_SCHEDULE_MINS`) | `scripts/cron/recon-wrapper.sh`; the crontab entry that calls it is machine-side, not in this deposit. The example file ships `15`; confirm that is the value in use | |
+| Recon cadence in minutes | `deploy/secrets.env` (`RECON_SCHEDULE_MINS`) | `scripts/recon-wrapper.sh`; the cron entry (`deploy/cron.d/recon-wrapper`) is installed machine-side, not run from this deposit. The example file ships `15`; confirm that is the value in use | |
 | Host/port matrix and which host may reach which | `docs/runbook.md` | everything above | |
 
 Key names in the table are the ones already in `deploy/secrets.env.example`; if the working
@@ -88,7 +88,10 @@ Two outcomes are `BLOCKED (3)`, not silent fallbacks, and both name the key or t
 nodes in the message: a node with no suffixed entries in a file that is qualified for other
 nodes ("unknown node"), and two node names folding to one suffix ("both fold to suffix").
 
-### 2. `deploy/DATABASE-OPTIONS.md`
+### 2. `docs/DATABASE-OPTIONS.md`
+
+The working project keeps this under `docs/`; preflight accepts `deploy/DATABASE-OPTIONS.md`
+as well.
 
 - [ ] Copy from the working project.
 - [ ] Check: contains the create / user / grant / ingest / refresh / verify commands, and no
@@ -109,23 +112,27 @@ nodes ("unknown node"), and two node names folding to one suffix ("both fold to 
       worker row in the table, and there is no inline secret (REST credentials come from
       `deploy/secrets.env` / the worker's own config).
 
-### 5. `deploy/connectors/` — one triple per node
+### 5. `deploy/connectors/` — one triple, per node if there is more than one
 
-For every node name captured in "Before you start":
+The project ships one triple for the whole stack. With more than one node the same three
+files are written per node, and preflight prefers the per-node file when both exist:
 
-- [ ] `deploy/connectors/source-mariadb-<node>.json` — Debezium source for that node.
-- [ ] `deploy/connectors/sink-<node>-mutable.json` — JDBC sink, mutable tables.
-- [ ] `deploy/connectors/sink-<node>-ledger.json` — JDBC sink, insert-only ledger.
+- [ ] `deploy/connectors/source-mariadb.json` (or `source-mariadb-<node>.json`) — Debezium source.
+- [ ] `deploy/connectors/sink-mutable.json` (or `sink-<node>-mutable.json`) — JDBC sink, mutable tables.
+- [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only ledger.
 - [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
       would use (upgrade re-registers under the same names).
 - [ ] Check: every `origin_node` value is non-null and is one of the names in the allowlist
-      (the predicate fails closed on null or unknown values).
+      (the predicate fails closed on null or unknown values). The committed files carry no
+      `origin_node` field today, so this check fails against them as they stand.
 - [ ] Check: no password in any connector config — the sink/source credentials resolve from
-      the `CONNECT_SOURCE_DB_*` / `CONNECT_SINK_DB_*` keys.
+      the `CONNECT_SOURCE_DB_*` / `CONNECT_SINK_DB_*` keys. The committed files still hold
+      `PLACEHOLDER` / `PASSWORD` strings in `database.password` and `connection.password`.
 
-Count check before moving on: `ls deploy/connectors/*.json | wc -l` prints three times the
-number of nodes. The number is the check, not the status — the pipeline's exit code is `wc`'s,
-so it reads `0` even when the count is wrong.
+Count check before moving on: `ls deploy/connectors/*.json | wc -l` prints `3` for the
+single-node triple, or three times the node count when the files are per node. The number is
+the check, not the status — the pipeline's exit code is `wc`'s, so it reads `0` even when the
+count is wrong.
 
 ### 6. `scripts/apply_consumer.py`
 
@@ -134,6 +141,11 @@ so it reads `0` even when the count is wrong.
       reads connection details from the environment, no hardcoded credentials.
 
 ### 7. `scripts/recon_check.py`
+
+This file is not in the repository yet. `scripts/recon-wrapper.sh` runs the checker from
+`/usr/local/bin/recon_check.py` (overridable with `RECON_CHECK`), so on a provisioned machine
+it can be machine-side; `deploy/deploy recon` reads `scripts/recon_check.py`, so until the
+file is deposited here `recon` reports `4 NOT RUN` rather than a pass.
 
 - [ ] Copy from the working project.
 - [ ] Check: read-only (no writes, no DDL), and exits with the shared convention
@@ -147,68 +159,65 @@ so it reads `0` even when the count is wrong.
 - [ ] Check: batched push using prepared statements, and no `id` column in the insert list
       (both are stated in the README layout), credentials from `X10_*`.
 
-### 9. `scripts/cron/recon-wrapper.sh`
+### 9. `scripts/recon-wrapper.sh`
 
-- [ ] Copy from the working project.
-- [ ] `chmod +x` it; cron needs the execute bit. Check: `test -x scripts/cron/recon-wrapper.sh`
+- [ ] Copy from the working project. `.github/workflows/byte-identity-check.yml` pins this
+      file to `ops/recon-wrapper.sh` in `lovewebconnection-cli`, so it is copied
+      byte-for-byte; an edit here also breaks that check.
+- [ ] `chmod +x` it; cron needs the execute bit. Check: `test -x scripts/recon-wrapper.sh`
       exits `0`.
-- [ ] Check: it reaches `deploy/secrets.env` without depending on the working directory. cron
-      starts the job in the invoking user's home, so a path resolved from the cwd fails there.
-      Run it from somewhere else and compare its code with recon's own:
+- [ ] Check: it fails closed without its config, and passes the checker's code through. Both
+      are in the file: the `if [[ ! -f "$CONFIG" ]]` guard exits `2`, and the final `case`
+      re-exits the child's `0|1|2|3|4|64` (anything else becomes `2`). Run the first half:
 
       ```sh
-      repo=$(pwd)                                              # from the repo root
-      python3 scripts/recon_check.py; echo "recon alone: $?"
-      ( cd / && "$repo/scripts/cron/recon-wrapper.sh" ); echo "wrapper: $?"
+      RECON_CONFIG=/nonexistent RECON_LOG=/tmp/recon.log scripts/recon-wrapper.sh; echo $?
       ```
 
-      The two codes must match, and stderr must not report that the secrets file could not be
-      read. A wrapper that sources `deploy/secrets.env` relative to its cwd prints exactly that
-      when it is run this way, and then dies under `set -u` or runs with no cadence.
+      Expect `2`.
 - [ ] Check: it logs by redirection, or sets `pipefail` before any pipe. A plain `| tee` or
       `| cat` on the recon call returns the logger's `0`, never recon's code:
 
       ```sh
-      grep -nE '\|[[:space:]]*(tee|cat)' scripts/cron/recon-wrapper.sh
+      grep -nE '\|[[:space:]]*(tee|cat)' scripts/recon-wrapper.sh
       ```
 
-      Expect no match, or a match preceded by `set -o pipefail`.
+      Expect no match, or `set -o pipefail` (here `set -uo pipefail`) before it.
 - [ ] cron discards the job's exit code, so preserving it matters for manual runs and for
       anything the operator wraps around the job — not for cron reacting to `1` or `3`.
 
-### 10. `scripts/logrotate/recon`
+### 10. `deploy/logrotate.d/recon-wrapper`
 
-- [ ] Copy from the working project.
+- [ ] Copy from the working project; the same byte-identity check pins it.
 - [ ] Check: the config rotates the same path the wrapper writes. Read both and compare the
       strings:
 
       ```sh
-      grep -nE '^[^#]*/.*\.log' scripts/logrotate/recon
-      grep -nE '/.*\.log' scripts/cron/recon-wrapper.sh
+      grep -nE '^[^#]*/.*\.log' deploy/logrotate.d/recon-wrapper
+      sed -n 's/.*RECON_LOG:-\([^}]*\)}.*/\1/p' scripts/recon-wrapper.sh
       ```
 
-      The path has to be identical. Compare it here rather than waiting for rotation: a
-      `missingok` line turns a typo into a rotation that silently never happens, instead of an
-      error you would notice.
-- [ ] Check: the owner the config names is the user cron will run the wrapper as. Run the
-      wrapper once as that user, then read the log's owner:
+      Both name the same file (`/var/log/recon.log`). Compare it here rather than waiting for
+      rotation: a `missingok` line turns a typo into a rotation that silently never happens.
+- [ ] Check: the cron entry calls that wrapper and runs as the user the stanza can write for:
 
       ```sh
-      sudo -u <cron user> /absolute/path/to/scripts/cron/recon-wrapper.sh
-      stat -c '%U:%G' /path/from/the/logrotate/config
+      grep -nE 'recon-wrapper\.sh' deploy/cron.d/recon-wrapper
+      grep -nE 'create' deploy/logrotate.d/recon-wrapper
       ```
 
-      If the config has an `su user group` line, both must name that same user, or rotation
-      fails and the log grows unchecked. Without `su`, logrotate runs as root and can rotate a
-      file owned by anyone, so only the path has to be right.
-- [ ] The crontab entry that calls the wrapper is machine-side, not part of this deposit;
-      whatever user it names is the user these two steps agree with.
+      The entry runs as `root` and the stanza uses `create 0640 root adm`. There is no `su`
+      line, so logrotate runs as root and only the path has to agree.
+- [ ] The cron entry is installed machine-side (`cp deploy/cron.d/recon-wrapper
+      /etc/cron.d/`), not by this deposit's commit; whatever user it names is the user these
+      two steps agree with.
 
 ### 11. `kafka-connect/OriginNodePredicate.java`
 
 - [ ] Copy from the working project.
 - [ ] Check: fails closed on null/unknown `origin_node` (README), and its allowlist contains
-      exactly the node names from step 5 — no more, no fewer.
+      exactly the node names the deployment uses (the per-node files from step 5, or the node
+      list in `docs/runbook.md`) — no more, no fewer.
 
 ### 12. `kafka-connect/pom.xml`
 
@@ -245,7 +254,7 @@ exit `0` or `2`, so it is not what you judge the deposit by.
 deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, nothing executed on a node
 deploy/deploy upgrade NODE=<node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
 deploy/deploy verify  NODE=<node>   # 4 NOT RUN   -- placeholders, and recon 0 or 4; see below
-deploy/deploy recon   NODE=<node>   # 0 clean, 1 drift, 3 script missing -- read-only, no preflight
+deploy/deploy recon   NODE=<node>   # 4 NOT RUN   -- checker not deposited; 0 clean / 1 drift once it is
 ```
 
 The node goes in as `NODE=<node>`; a bare positional node is a usage error (`64`).
@@ -269,11 +278,12 @@ What each code means here:
 - `1 FAIL` means a step or check ran and failed. No step is implemented yet, so if you see it,
   read the step output before trusting it.
 - `recon` reads the node, not the deposit: it skips preflight, so it never checks whether the
-  files above are present. `0` means the report came back clean — it says nothing about the
-  deposit, and a half-finished one returns `0` just as readily. `1` is drift found on the node.
-  `3` means `scripts/recon_check.py` or something it needs is missing or unreadable. None of
-  the three answers "is the deposit complete"; that is preflight, and it shows up as `3` from
-  `install`, `upgrade` and `verify` until every file this checklist deposits is in place.
+  files above are present. `4 NOT RUN` means `scripts/recon_check.py` is not in this repository,
+  so no report was read — the same code every other not-yet-deposited step reports. Once that
+  checker is deposited, `0` is a clean report and `1` is drift on the node; `3` is a checker
+  that is present but cannot run (no `python3`). None of the codes answers "is the deposit
+  complete"; that is preflight, and it shows up as `3` from `install`, `upgrade` and `verify`
+  until every file this checklist deposits is in place.
 
 Close with:
 
@@ -290,12 +300,12 @@ and print the real code, so check `$?` only when the command was `deploy/deploy`
 ## Re-running these checks
 
 `deploy/dry-run.sh` replays the steps that need no operator: it copies this checkout to a
-temporary directory, lays down what the checklist deposits (one connector triple per node,
-the script and doc files, and `deploy/secrets.env` from the example), then runs the checks
-from steps 1, 5, 7, 9 and 10 and the four commands from step 15. It exits `0` when every
-check passes and `install` / `upgrade` / `verify` / `recon` report `4/4/4/0`, `1` when one
-of them does not (leaving the scratch tree and its logs behind for reading), and `2` when
-the harness itself could not run. `NODE=<name>` builds the deposit for another node.
+temporary directory, writes `deploy/secrets.env` from the example, then runs the checks from
+steps 1, 5, 9 and 10 and the four commands from step 15 against the deposit as it stands here
+— no stub files and no invented connector names. It exits `0` when every check passes and
+`install` / `upgrade` / `verify` / `recon` report `4/4/4/4`, `1` when one of them does not
+(leaving the scratch tree and its logs behind for reading), and `2` when the harness itself
+could not run. `NODE=<name>` runs it for another node.
 
 Run it after editing this document or `deploy/bootstrap-deploy.sh`: a claim that stops being
 true fails here instead of on a node.

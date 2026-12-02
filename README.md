@@ -24,26 +24,28 @@ no runtime state and no database dumps are stored here.
   Makefile                     make install | upgrade | verify | recon
   deploy                       same four targets as make, exits with the real code
   DEPOSIT.md                   ordered checklist for the working-project deposit
-  DATABASE-OPTIONS.md          create/user/grant/ingest/refresh/verify commands
   connect-distributed.properties
   connectors/
-    source-mariadb-<node>.json
-    sink-<node>-mutable.json
-    sink-<node>-ledger.json
+    source-mariadb.json        Debezium source (one set for the project)
+    sink-mutable.json          JDBC sink, mutable tables
+    sink-ledger.json           JDBC sink, insert-only ledger
+    source-mariadb-<node>.json and sink-<node>-{mutable,ledger}.json also accepted
   secrets.env.example          copy to deploy/secrets.env (untracked)
+  cron.d/recon-wrapper         machine-side cron entry
+  logrotate.d/recon-wrapper    rotation for /var/log/recon.log
 /sql
   schema.sql                   insert-only ledger_entries + trigger-maintained cached_balance
 /scripts
   apply_consumer.py            sink-side applier (mutable vs insert-only tables)
-  recon_check.py               read-only drift report, convention exit codes
+  recon_check.py               read-only drift report (pending deposit)
+  recon-wrapper.sh             validates config, passes the checker's code through
   x10_push.php                 batched push from x10, prepared statements, no id column
-  cron/recon-wrapper.sh
-  logrotate/recon
 /kafka-connect
   OriginNodePredicate.java     fails closed on null/unknown origin_node
   pom.xml
 /docs
   runbook.md                   one-page operator checklist
+  DATABASE-OPTIONS.md          create/user/grant/ingest/refresh/verify commands
 ```
 
 ### Key Design Elements
@@ -82,8 +84,7 @@ Every check in this bundle shares one vocabulary: `0` PASS, `1` FAIL, `2` HARNES
 
 ## What is not done yet
 
-The deposit still has to be reconciled with the layout above — the per-node connector
-filenames, `scripts/cron/recon-wrapper.sh`, `scripts/logrotate/recon`,
-`scripts/recon_check.py` and `deploy/DATABASE-OPTIONS.md` are at other paths or absent. The
-install and upgrade run, and the connectors' registration on the three nodes, are also still
-outstanding. Nothing has been deployed to or executed on any node.
+The install and upgrade run, and the connectors' registration on the three nodes, are still
+outstanding. `scripts/recon_check.py` is not in this repository yet, so `recon` reports
+`4 NOT RUN`; every other check reports `4` for the same reason. Nothing has been deployed to
+or executed on any node.
