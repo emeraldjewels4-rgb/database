@@ -88,7 +88,7 @@ curl -X POST -H "Content-Type: application/json" \
       "database.server.id": "10063",
       "database.server.name": "fiatgodx",
       "plugin.name": "mysql",
-      "tombstones.on.delete": "false",
+      "tombstones.on.delete": "true",
       "transforms": "dropOrigin",
       "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
       "transforms.dropOrigin.spec": "origin_node",
@@ -110,8 +110,12 @@ curl -X POST -H "Content-Type: application/json" \
       "insert.mode": "upsert",
       "pk.mode": "record_key",
       "pk.fields": "",
+      "delete.enabled": "true",
       "topics": "fiatgodx.accounts,fiatgodx.settings",
-      "transforms": "route,stripPrefix",
+      "transforms": "unwrap,route,stripPrefix",
+      "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+      "transforms.unwrap.drop.tombstones": "false",
+      "transforms.unwrap.delete.handling.mode": "drop",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
       "transforms.route.replacement": "$2",
@@ -121,7 +125,7 @@ curl -X POST -H "Content-Type: application/json" \
     }
   }'
 
-# Create sink connector (JDBC, ledger_entries insert-only)
+# Create sink connector (JDBC, ledger_entries insert-only; deletes filtered out)
 curl -X POST -H "Content-Type: application/json" \
   http://connect:8083/connectors \
   -d '{
@@ -133,7 +137,10 @@ curl -X POST -H "Content-Type: application/json" \
       "connection.password": "PASSWORD",
       "insert.mode": "insert",
       "topics": "fiatgodx.ledger_entries",
-      "transforms": "route,stripPrefix",
+      "transforms": "unwrap,route,stripPrefix",
+      "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+      "transforms.unwrap.drop.tombstones": "true",
+      "transforms.unwrap.delete.handling.mode": "drop",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
       "transforms.route.replacement": "$2",
@@ -146,14 +153,36 @@ curl -X POST -H "Content-Type: application/json" \
 
 The sinks select tables through `topics`: the JDBC sink has no `table.whitelist` property
 (that is a source-side property), so the topic list is what bounds which tables it writes.
-The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
-record key — which the connector requires for `insert.mode: upsert`. Neither sink enables
-`delete.enabled`; instead the source sets `tombstones.on.delete: false`, so no null-value
-tombstone ever reaches a sink. A delete is therefore not applied at the target: the delete event
-still carries the row's before-image, which the sinks write back — the upsert sink re-creates the
-deleted row and the insert sink appends a duplicate of it. Compaction does not rescue this, but
-that half is conditional: it only applies to a compacted topic, and no `cleanup.policy` or
-`delete.retention.ms` is configured in this repository.
+Both sinks run the same three transforms in the same order: `unwrap`, `route`, `stripPrefix`.
+`unwrap` is Debezium's `io.debezium.transforms.ExtractNewRecordState`, and it is what makes the
+sink see a row at all — without it the value is the change-event envelope (`before`, `after`,
+`op`, `source`, and so on) and no column name matches. `delete.handling.mode: drop` applies to
+both: it discards the delete change event, whose value would otherwise be the before-image.
+
+The two sinks then differ, because the tables differ in kind:
+
+- `sink-mutable.json` keeps the tombstone (`drop.tombstones: false`) and sets `delete.enabled:
+  true`. The tombstone is the only record that says "delete", so it becomes a `DELETE` by primary
+  key and an `accounts`/`settings` removal reaches every node.
+- `sink-ledger.json` drops the tombstone too (`drop.tombstones: true`) and therefore sets neither
+  `delete.enabled` nor `pk.mode`. `ledger_entries` stays insert-only: the ledger sink sees inserts
+  and updates only, never a delete, so an audit row cannot be removed or overwritten by
+  replication. The cost is divergence — a row deleted on its origin stays in the other nodes'
+  ledgers, and reconciliation has to expect that difference instead of treating it as drift.
+
+Compaction is **conditional**: the tombstone is what would let a compacted topic drop the key, but
+no `cleanup.policy` or `delete.retention.ms` is set in this repository, so whether and when such a
+key is purged is decided outside it.
+
+Only the mutable sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
+record key — which the connector requires for `insert.mode: upsert` and which `delete.enabled`
+requires in turn; it also sets `delete.enabled: true`, so its tombstone becomes a `DELETE` by
+primary key. The ledger sink sets neither, and its `insert.mode` stays `insert`: with the
+tombstone dropped before it, `ledger_entries` sees inserts and updates only, so no replicated
+record can overwrite or remove an audit row. `sql/schema.sql` has no `AFTER DELETE` trigger: a
+ledger row records that money moved, so a wrong entry is corrected by inserting a reversal row
+(`amount = -original_amount`), which `balance_after_insert` applies and which every node receives
+through the normal insert path.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |
