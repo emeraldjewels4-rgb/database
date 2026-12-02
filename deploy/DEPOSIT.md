@@ -148,19 +148,26 @@ count is wrong.
 - [ ] Check: distinguishes mutable from insert-only tables (that is its whole job per README),
       reads connection details from the environment, no hardcoded credentials.
 
-### 7. `scripts/recon_check.py` — operator-supplied
+### 7. `scripts/recon_check.py`
 
-This file is **supplied by the operator from the working project; it is not part of this
-skeleton and is not written here.** Two copies are involved:
+It is written in this repository, against the contract below. Two copies are still involved:
 
 - `scripts/recon_check.py` in this repository — what `deploy/deploy recon` (and therefore
   `verify`) runs.
 - `/usr/local/bin/recon_check.py` on the machine — the wrapper's default `RECON_CHECK`, run
-  hourly from cron, overridable with `RECON_CHECK`.
+  hourly from cron, overridable with `RECON_CHECK`. Copy it there and `chmod +x` before enabling
+  the cron entry; the wrapper requires the installed file to be executable.
 
-Until it is supplied, `recon` reports `3 BLOCKED` and `verify` inherits `3`: a reconciliation
-that never read anything is not a pass, and `3` outranks `4` on the ladder, so a deposit that
-has not run its checker cannot report the checklist's pass condition.
+`recon` reports `2 HARNESS ERROR`, and `verify` inherits it, when the check cannot start: no
+`RECON_HOST`/`RECON_TOKEN`, no `mysql`/`mariadb` client on the machine. It reports `3 BLOCKED`
+when a node cannot be read — a rejected credential, an unreachable endpoint, or a captured table
+without `deleted_at` — and `4 NOT RUN` when there is one node only or the table is not there yet.
+A reconciliation that never read anything is not a pass, and both `2` and `3` outrank `4` on the
+ladder, so a deposit that never ran its checker cannot report the checklist's pass condition.
+
+The inputs it reads — `RECON_HOST` as a comma-separated `host[:port]` list, `RECON_TOKEN`,
+optional `RECON_NODE`, and the `RECON_USER`/`RECON_DATABASE`/`RECON_WINDOW_HOURS` defaults — are
+stated at the top of the file.
 
 What it must do — the contract, not an implementation:
 
@@ -349,9 +356,12 @@ What each code means here:
 - `1 FAIL` means a step or check ran and failed. No step is implemented yet, so if you see it,
   read the step output before trusting it.
 - `recon` reads the node, not the deposit: it skips preflight, so it never checks whether the
-  files above are present. `3 BLOCKED` means `scripts/recon_check.py` is not in this repository
-  (the message names it) or that `python3` is missing; no report was read either way. Once the
-  checker is deposited, `0` is a clean report and `1` is drift on the node. That `3` is why
+  files above are present. `2 HARNESS ERROR` means the check could not start: no
+  `RECON_HOST`/`RECON_TOKEN` in its config, or no `python3`/`mysql`/`mariadb` on the machine.
+  `3 BLOCKED` means it started and a node could not be read: a rejected credential, an unreachable
+  endpoint, or a captured table without `deleted_at`. No report was read either way. `0` is a
+  clean report, `1` is drift on the node, and `4` means one node or a table that is not there yet.
+  That code is why
   `verify` reports `3` here rather than `4`: recon's code is folded in, and `3` outranks `4`,
   so a deposit whose read-only check never ran cannot show the pass condition.
 
@@ -385,7 +395,7 @@ be exactly what this document exists to prevent.
 | Path | What is here | Who supplies it | Today |
 | --- | --- | --- | --- |
 | `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the working project | both gates exit `2 HARNESS ERROR` naming the missing path, so the gate cannot pass without it |
-| `scripts/recon_check.py` | absent (step 7) | operator, from the working project; step 7 states the contract | `recon` reports `3 BLOCKED` and `verify` inherits `3` |
+| `scripts/recon_check.py` | present (step 7), but not installed on any machine | operator: copy to `/usr/local/bin` and `chmod +x`, then set `RECON_HOST`/`RECON_TOKEN` in `/etc/recon/config` | until the config exists, `recon` reports `2 HARNESS ERROR` (its vars are empty) and `verify` inherits `2` |
 | `deploy/connectors/source-mariadb.json` | config key `"database.password": "PLACEHOLDER"` | operator, from `CONNECT_SOURCE_DB_PASSWORD` in `deploy/secrets.env`, at registration | a placeholder, so step 5 accepts it; a real value here would be the defect |
 | `deploy/connectors/sink-mutable.json`, `deploy/connectors/sink-ledger.json` | config key `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
 | `deploy/connectors/source-mariadb.json` | no `origin_node`; the `dropOrigin` transform *removes* the field (`RemoveField$SPECIFIED`) instead of dropping other nodes' events | operator, per node, recorded in `docs/runbook.md` | step 5 checks the registration rather than the file; `OriginNodePredicate` cannot act until the transform is reconciled upstream |

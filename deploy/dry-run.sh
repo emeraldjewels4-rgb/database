@@ -13,8 +13,9 @@
 # only reported, never asserted: it is the machine's own state, and its NOT RUN
 # readings are pinned by the decision table instead. install and upgrade are
 # judged on the deposit alone, so they must reach 4 whatever the gate says;
-# recon is checked against its own code too (3 while scripts/recon_check.py is
-# missing), and verify against the worst of that and its NOT RUN checks.
+# recon is checked against its own code too (2 on a machine with no
+# RECON_HOST/RECON_TOKEN, as here), and verify against the worst of that and its
+# NOT RUN checks.
 #
 # Exit: 0 every check passed,
 #       1 a check failed, 2 the harness could not run, 64 usage.

@@ -499,7 +499,7 @@ cmd_recon() {
   # and 3 outranks 4 on the ladder, so a deposit whose read-only check never
   # ran cannot report the checklist's pass condition.
   if [ ! -f "$script" ]; then
-    blocked 'scripts/recon_check.py missing (pending deposit); nothing was read'
+    blocked 'scripts/recon_check.py is not in this checkout; nothing was read'
     printf '== recon: %s ==\n' "$(rc_name "$E_BLOCKED")" >&2
     return "$E_BLOCKED"
   fi
