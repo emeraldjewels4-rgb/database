@@ -274,7 +274,12 @@ check_secrets() {
         if [ -n "${SECRET[$qualified]+set}" ]; then
           problem "deploy/secrets.env: $qualified is per-node, but $key is not; write the bare $key"
         elif [ -n "${SECRET[$key]+set}" ]; then
-          [ -n "${SECRET[$key]}" ] || problem "deploy/secrets.env: $key is empty"
+          # x10_push.php trims its values, so whitespace-only is empty there too.
+          # Any value with a non-space character still counts as set.
+          case ${SECRET[$key]} in
+            *[![:space:]]*) ;;
+            *) problem "deploy/secrets.env: $key is empty" ;;
+          esac
         else
           problem "deploy/secrets.env: $key missing (required by scripts/x10_push.php)"
         fi
