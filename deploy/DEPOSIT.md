@@ -103,10 +103,9 @@ as well.
 
 - [ ] Copy from the working project.
 - [ ] Check: defines the insert-only `ledger_entries` table and the trigger-maintained
-      `cached_balance` (the two objects the README names), with triggers on both insert and
-      delete. No `DROP TABLE`, no data values, and no definition for `accounts`/`settings` —
-      their keys are unrecorded, so `sql/verify-keys.sql` reports them instead of a guessed
-      schema.
+      `cached_balance` (the two objects the README names). No `DROP TABLE`, no data values, and
+      no definition for `accounts`/`settings` — their keys are unrecorded, so
+      `sql/verify-keys.sql` reports them instead of a guessed schema.
 - [ ] Note whether this file is install-only or also carries the additive upgrade statements;
       `upgrade` runs schema-only, so the upgrade path must be additive.
 
@@ -124,17 +123,9 @@ files are written per node, and preflight prefers the per-node file when both ex
 
 - [ ] `deploy/connectors/source-mariadb.json` (or `source-mariadb-<node>.json`) — Debezium source.
 - [ ] `deploy/connectors/sink-mutable.json` (or `sink-<node>-mutable.json`) — JDBC sink, mutable tables.
-- [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only
-      ledger. It sets no `delete.enabled` and no `pk.mode`, and its unwrap drops tombstones, so a
-      delete never reaches a ledger row.
+- [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only ledger.
 - [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
       would use (upgrade re-registers under the same names).
-- [ ] Check: both sinks list `unwrap` first in `transforms`, with
-      `transforms.unwrap.type=io.debezium.transforms.ExtractNewRecordState` and
-      `delete.handling.mode=drop`. Without the unwrap a sink receives the change-event envelope,
-      not a row. Then check the asymmetry: the mutable sink sets `drop.tombstones=false` with
-      `delete.enabled=true`; the ledger sink sets `drop.tombstones=true` and neither
-      `delete.enabled` nor `pk.mode`.
 - [ ] Check: each node's `origin_node` comes from the operator, not from this repository. It is
       the node's name, recorded in `docs/runbook.md` and carried by the source connector at
       registration so `OriginNodePredicate` can decide on it. The committed source has no
@@ -175,7 +166,7 @@ What it must do — the contract, not an implementation:
 
 - [ ] Read-only: no writes, no DDL, no connector restarts. It compares and reports.
 - [ ] Compare what the stack guarantees (README, "Key Design Elements"; `sql/schema.sql`:
-      `ledger_entries`, trigger-maintained `cached_balance`): each node's ledger
+      insert-only `ledger_entries`, trigger-maintained `cached_balance`): each node's ledger
       entries against the others over the same window, reporting divergence with counts per node
       pair. The window, tables and join keys belong to the working project.
 - [ ] Take its inputs from the environment, with **no positional arguments** on either path.
