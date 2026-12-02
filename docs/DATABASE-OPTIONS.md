@@ -16,10 +16,12 @@ FLUSH PRIVILEGES;
 
 ## DB Ingest / Refresh
 ```sql
--- Refresh materialized view / re-read
-REFRESH MATERIALIZED VIEW IF EXISTS mv_balance;
+-- MariaDB has no materialized views, and sql/schema.sql defines no mv_balance.
+-- cached_balance is trigger-maintained; re-read it directly:
+SELECT * FROM fiatgodx_scan.cached_balance;
 
--- Or per the recon logic: age > 86400 → stale, trigger --coins-check
+-- Coins freshness: age > 86400 s → stale, per --coins-check. The check is
+-- handed an HTTP status/body or age; it never contacts a host itself.
 ```
 
 ## DB Verify
@@ -136,15 +138,17 @@ Severity order: `0 < 4 < 1 < 3 < 64 < 2` (lower = less severe, but `2` is worst)
 |------|---------|-----------|
 | `0` | FRESH | age ≤ max (default 86400 s)
 | `1` | STALE | age > max
-| `2` | UNREADABLE TIMESTAMP | local timestamp unreadable
-| `3` | REFRESH NOT CONFIGURED | 503 + "refresh is not configured"
-| `4` | UNREACHABLE | server cannot be contacted
-| `64` | USAGE | bad arguments
+| `2` | UNREADABLE TIMESTAMP | no usable timestamp, or a malformed attestation field
+| `3` | BLOCKED | 503 + "refresh is not configured", or shard not in the allowed set
+| `64` | USAGE | bad arguments, invalid input, or a failed signature
+
+`scripts/coins_check.py` never emits `4`. `4` is a gate-level code for a check
+that could not run; a caller that cannot reach a host must map that itself.
 
 Stale iff `age > max`; default max age 86400 (24h); durations `Hh Mm Ss`;
-millis floor to whole seconds; `0` after flooring is invalid
+fractional seconds floor to whole seconds and `0` is a valid age (fresh)
 
 JSON status vocabulary: `fresh`, `stale`, `unreadable-timestamp`, `blocked`,
-`harness-error`, `not-run`, `invalid-usage`
+`invalid-usage`
 
-503 with refresh phrase is `blocked` + `refresh-not-configured`, not plain `stale`
+503 with the refresh phrase is `blocked` + `refresh-not-configured`, not plain `stale`
