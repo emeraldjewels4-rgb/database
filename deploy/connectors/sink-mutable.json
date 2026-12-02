@@ -11,6 +11,7 @@
     "topics": "fiatgodx.accounts,fiatgodx.settings",
     "transforms": "unwrap,route,stripPrefix",
     "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+    "transforms.unwrap.drop.tombstones": "true",
     "transforms.unwrap.delete.handling.mode": "drop",
     "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
     "transforms.route.regex": "(fiatgodx\\.)?(.+)",

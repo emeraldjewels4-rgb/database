@@ -92,10 +92,12 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   origin creates that origin's row, later entries add to it. An `UPDATE … WHERE origin_node = …`
   matched no row on the first entry and dropped the amount silently, so nothing seeds the table
   and it starts empty by design — the first insert fills it.
-- There is no delete trigger: nothing compensates a removal because replication never removes a
-  ledger row, and a local hard delete of an audit row must not look like a supported operation.
-  Deleting a ledger row therefore leaves `cached_balance` where it was; the balance moves only by
-  inserting an entry, which is why a correction is a reversal row and not a delete.
+- There is no trigger that compensates a removal, and no `balance_after_delete`: a ledger row
+  records that money moved, so a delete must not move the balance. Instead `sql/schema.sql` adds
+  a `BEFORE DELETE` trigger, `ledger_entries_no_delete`, that refuses any DELETE with SQLSTATE
+  45000 (`ledger_entries is insert-only: insert a reversal entry instead of deleting a row`).
+  The balance moves only by inserting an entry, which is why a correction is a reversal row and
+  not a delete. The trigger is row-level, so a DELETE that matches no row is still a no-op.
   `sql/schema.sql`'s insert/delete behaviour is covered by the `Schema Check (MariaDB)` workflow,
   which applies the schema to a throwaway MariaDB and asserts exactly that.
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
@@ -119,15 +121,55 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `before`/`after`/`op` columns, so the envelope has to come off — and then RegexRouter
   transforms that strip a `fiatgodx.` prefix.
 - Tombstones are off at the source (`tombstones.on.delete: false`) and neither sink sets
-  `delete.enabled`, so no tombstone ever reaches a sink. A delete is therefore not applied at the
-  target, and not merely because nothing deletes: Debezium still emits the delete event, that
-  event carries the deleted row's **before-image**, and `transforms.unwrap.delete.handling.mode:
-  drop` in both sinks discards it. Nothing is written, so the target keeps rows the source no
-  longer has — a delete makes the two sides differ rather than converge. Compaction would not
-  help either: with no tombstone, the before-image is the last record for that key, so a
-  compacted topic would retain it. That last point is **conditional** — nothing in this
-  repository sets `cleanup.policy` or `delete.retention.ms`, so whether a captured topic is
-  compacted at all is decided outside it.
+  `delete.enabled`. Debezium still emits the delete event, and that event carries the deleted
+  row's **before-image**; `transforms.unwrap.delete.handling.mode: drop` in both sinks discards
+  it, so nothing is written and the target keeps rows the source no longer has.
+- Removals of `accounts`/`settings` are **soft deletes**: the nullable `deleted_at` (added by
+  `sql/soft-delete.sql`, since neither table is defined in `sql/schema.sql`) is set by
+  `UPDATE … SET deleted_at = NOW()`, which replicates as an ordinary value record. What that buys,
+  and what it costs:
+  - A hard `DELETE` on an origin **no longer propagates**. Debezium emits the delete event, which
+    carries the before-image, and `delete.handling.mode: drop` discards it; the mutable sink also
+    sets `transforms.unwrap.drop.tombstones: true`, though the source emits no tombstone
+    (`tombstones.on.delete: false`). The row stays live on every other node and nothing reports
+    it, so a writer that hard-deletes instead of soft-deleting creates divergence that
+    reconciliation sees as a row that should have gone.
+  - A reader that does not filter `deleted_at IS NULL` sees the row. Every reader on every node
+    needs that filter; filtering on one side only turns a soft delete into phantom drift.
+  - `sink-mutable.json` keeps `insert.mode: upsert` with `pk.mode: record_key` and an empty
+    `pk.fields`, which `upsert` requires. Re-creating a soft-deleted row **revives** it rather than
+    failing: the row still holds its unique key, so the upsert clears `deleted_at`.
+  - `ledger_entries` gets no `deleted_at`, and a ledger row cannot be deleted at all:
+    `sql/schema.sql`'s `ledger_entries_no_delete` trigger refuses the DELETE with SQLSTATE 45000.
+    A wrong entry is corrected by inserting a reversal row (`amount = -original_amount`), which
+    `balance_after_insert` applies.
+  - `sink-ledger.json` stays insert-only on purpose (`insert.mode: insert`, neither
+    `delete.enabled` nor `pk.mode`), so a re-delivered value record fails as a duplicate-key error
+    that stops the task (loud, with no DLQ configured) instead of silently overwriting an audit row
+    the way an `upsert` would.
+- Compaction: the tombstone is what would let a compacted topic drop the key, but whether a
+  captured topic is compacted at all is decided outside this repository — nothing here sets
+  `cleanup.policy` or `delete.retention.ms`. Any purge is therefore **conditional** on that
+  configuration, and dropping tombstones at the sink does not change what the topic retains: with
+  no tombstone, the before-image is the last record for that key, so a compacted topic would
+  retain it.
+- Both sinks run `unwrap` first: `io.debezium.transforms.ExtractNewRecordState` with
+  `delete.handling.mode: drop`. Without it a sink receives the change-event envelope (`before`,
+  `after`, `op`, `source`, …) instead of a row, and no column matches. After unwrapping:
+  - insert and update (`op: c` / `op: u`) — value is the flat row; the key is untouched
+    (`{"id": …}`), which is what `pk.mode: record_key` reads on the mutable sink.
+  - delete (`op: d`) — **never reaches a sink**: `delete.handling.mode: drop` removes the record,
+    so its before-image can never be written back as a row.
+  - tombstone — value `null`, key unchanged. The source emits none (`tombstones.on.delete: false`),
+    and the mutable sink would discard one (`drop.tombstones: true`); neither sink sets
+    `delete.enabled`. An `accounts`/`settings` removal travels as the `deleted_at` update instead,
+    and a hard delete reaches nothing. On Debezium 3.2+ the same setting is spelled
+    `delete.tombstone.handling.mode: tombstone`.
+  `ExtractNewRecordState` ships in `debezium-core`, already on the worker's classpath for the
+  source connector, so the sinks need no extra plugin. `drop.tombstones` and
+  `delete.handling.mode` are deprecated from Debezium 2.5 and **removed in 3.2**; on 3.2+ replace
+  both with `delete.tombstone.handling.mode: tombstone`, which is the same behaviour in one
+  property. None of this has run against a Connect worker.
 - `pk.mode: record_key` needs a non-null record key, so a captured table without a primary key
   fails the sink. `accounts` and `settings` have no recorded definition anywhere — this repository
   has never held one, and neither does `lovewebconnection-cli` — so `sql/schema.sql` deliberately

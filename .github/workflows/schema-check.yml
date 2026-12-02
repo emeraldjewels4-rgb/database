@@ -2,12 +2,12 @@
 # instead of trusting the DDL by reading it.
 #
 # The balance moves only when a ledger row is inserted: a ledger row records money
-# moved, so the schema deliberately has no delete trigger and replication never
-# removes one either. The check therefore asserts, for an origin that already has
-# a cached_balance row and for one that has none:
+# moved, so there is no balance_after_delete and `ledger_entries_no_delete`
+# rejects a DELETE outright. The check therefore asserts, for an origin that
+# already has a cached_balance row and for one that has none:
 #   - the insert creates/moves the balance (an origin with no row included),
-#   - deleting the ledger row leaves the balance untouched,
-#   - a reversal row (amount = -original) brings it back to zero.
+#   - a DELETE is rejected and leaves both the row and the balance in place,
+#   - a reversal row (amount = -original) brings the balance back to zero.
 #
 # A throwaway database per run, no credentials outside this job, and the server
 # is the same major version the stack targets.
@@ -88,7 +88,7 @@ jobs:
                 WHERE TRIGGER_SCHEMA='fiatgodx_scan'" | sort | tr '\n' ' ')
           echo "triggers: $triggers"
 
-      - name: cached_balance moves on insert only and returns to zero by reversal
+      - name: inserts move the balance, deletes are refused, reversals zero it
         env:
           MYSQL_PWD: root
         run: |
@@ -97,6 +97,7 @@ jobs:
           sql() { mariadb -h 127.0.0.1 -P 3306 -u root -N -B fiatgodx_scan -e "$1"; }
           balance() { sql "SELECT balance FROM cached_balance WHERE origin_node='$1'"; }
           rows() { sql "SELECT COUNT(*) FROM cached_balance WHERE origin_node='$1'"; }
+          ledger_rows() { sql "SELECT COUNT(*) FROM ledger_entries WHERE origin_node='$1'"; }
 
           fail=0
           check() { # check <label> <expected> <actual>
@@ -107,6 +108,14 @@ jobs:
               fail=1
             fi
           }
+          refused() { # refused <label> <sql> — a DELETE that must not succeed
+            if out=$(sql "$2" 2>&1); then
+              echo "::error::$1: DELETE succeeded, but the guard must reject it"
+              fail=1
+            else
+              echo "  PASS  $1: rejected (${out##*$'\n'})"
+            fi
+          }
 
           echo "Case 1: the origin already has a cached_balance row"
           sql "INSERT INTO cached_balance (origin_node, balance, updated_at)
@@ -114,10 +123,10 @@ jobs:
           sql "INSERT INTO ledger_entries (origin_node, amount, timestamp)
                VALUES ('windows', 25.5000, NOW())"
           check "balance after insert" "25.5000" "$(balance windows)"
-          sql "DELETE FROM ledger_entries WHERE origin_node='windows'"
-          check "balance after a delete (no delete trigger)" "25.5000" "$(balance windows)"
-          check "ledger row is gone" "0" \
-            "$(sql "SELECT COUNT(*) FROM ledger_entries WHERE origin_node='windows'")"
+          refused "delete is refused" \
+            "DELETE FROM ledger_entries WHERE origin_node='windows'"
+          check "ledger row survives the refused delete" "1" "$(ledger_rows windows)"
+          check "balance is untouched" "25.5000" "$(balance windows)"
           sql "INSERT INTO ledger_entries (origin_node, amount, timestamp)
                VALUES ('windows', -25.5000, NOW())"
           check "balance after the reversal row" "0.0000" "$(balance windows)"
@@ -127,16 +136,21 @@ jobs:
                VALUES ('x10', 10.0000, NOW())"
           check "cached_balance row created by the insert" "1" "$(rows x10)"
           check "balance after insert" "10.0000" "$(balance x10)"
-          sql "DELETE FROM ledger_entries WHERE origin_node='x10'"
-          check "balance after a delete (no delete trigger)" "10.0000" "$(balance x10)"
+          refused "delete is refused" \
+            "DELETE FROM ledger_entries WHERE origin_node='x10'"
+          check "ledger row survives the refused delete" "1" "$(ledger_rows x10)"
           sql "INSERT INTO ledger_entries (origin_node, amount, timestamp)
                VALUES ('x10', -10.0000, NOW())"
           check "balance after the reversal row" "0.0000" "$(balance x10)"
 
+          echo "Guard scope: a DELETE matching no row is still allowed"
+          check "delete of a missing row is a no-op" "0" \
+            "$(sql "DELETE FROM ledger_entries WHERE origin_node='linux'" && ledger_rows linux)"
+
           if [ "$fail" -ne 0 ]; then
             echo ""
-            echo "cached_balance did not behave as sql/schema.sql documents; see the errors above."
+            echo "cached_balance or the delete guard did not behave as sql/schema.sql documents."
             exit 1
           fi
           echo ""
-          echo "cached_balance moved on insert only and returned to zero by reversal, in both cases."
+          echo "inserts moved the balance, deletes were refused, reversals zeroed it — in both cases."
