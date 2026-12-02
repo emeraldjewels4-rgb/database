@@ -15,6 +15,6 @@
     "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
     "transforms.dropOrigin.spec": "origin_node",
     "database.history.kafka.bootstrap.servers": "localhost:9072",
-    "database.history.kafka.topic": "schema-changes fiatgodx"
+    "database.history.kafka.topic": "schema-changes-fiatgodx"
   }
 }

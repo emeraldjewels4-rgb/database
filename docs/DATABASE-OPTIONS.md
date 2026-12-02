@@ -74,21 +74,23 @@ curl -X POST -H "Content-Type: application/json" \
   http://connect:8083/connectors \
   -d '{
     "name": "mariadb-source-1",
-    "connector.class": "io.debezium.connector.mysql.MySqlConnector",
-    "database.hostname": "HOST",
-    "database.port": 3306,
-    "database.user": "scan",
-    "database.password": "PASSWORD",
-    "database.database": "fiatgodx_scan",
-    "database.server.id": "10063",
-    "database.server.name": "fiatgodx",
-    "plugin.name": "mysql",
-    "tombstones.on.delete": "true",
-    "transforms": "dropOrigin",
-    "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
-    "transforms.dropOrigin.spec": "origin_node",
-    "database.history.kafka.bootstrap.servers": "kafka:9072",
-    "database.history.kafka.topic": "schema-changes fiatgodx"
+    "config": {
+      "connector.class": "io.debezium.connector.mysql.MySqlConnector",
+      "database.hostname": "HOST",
+      "database.port": 3306,
+      "database.user": "scan",
+      "database.password": "PLACEHOLDER",
+      "database.database": "fiatgodx_scan",
+      "database.server.id": "10063",
+      "database.server.name": "fiatgodx",
+      "plugin.name": "mysql",
+      "tombstones.on.delete": "true",
+      "transforms": "dropOrigin",
+      "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
+      "transforms.dropOrigin.spec": "origin_node",
+      "database.history.kafka.bootstrap.servers": "localhost:9072",
+      "database.history.kafka.topic": "schema-changes-fiatgodx"
+    }
   }'\
 
 # Create sink connector (JDBC, mutable tables)
@@ -96,14 +98,22 @@ curl -X POST -H "Content-Type: application/json" \
   http://connect:8083/connectors \
   -d '{
     "name": "jdbc-sink-mutable-1",
-    "connector.class": "io.confluent.jdbc.JdbcSinkConnector",
-    "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
-    "connection.user": "scan",
-    "connection.password": "PASSWORD",
-    "insert.mode": "upsert",
-    "table.whitelist": "accounts,settings",
-    "mode": "upsert",
-    "update.key": "id"
+    "config": {
+      "connector.class": "io.confluent.jdbc.JdbcSinkConnector",
+      "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
+      "connection.user": "scan",
+      "connection.password": "PASSWORD",
+      "insert.mode": "upsert",
+      "table.whitelist": "accounts,settings",
+      "mode": "upsert",
+      "transforms": "route,stripPrefix",
+      "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+      "transforms.route.regex": "(fiatgodx\\.)?(.+)",
+      "transforms.route.replacement": "$2",
+      "transforms.stripPrefix.type": "org.apache.kafka.connect.transforms.RegexRouter",
+      "transforms.stripPrefix.regex": "fiatgodx\\.",
+      "transforms.stripPrefix.replacement": ""
+    }
   }'\
 
 # Create sink connector (JDBC, ledger_entries insert-only)
@@ -111,13 +121,22 @@ curl -X POST -H "Content-Type: application/json" \
   http://connect:8083/connectors \
   -d '{
     "name": "jdbc-sink-ledger-1",
-    "connector.class": "io.confluent.jdbc.JdbcSinkConnector",
-    "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
-    "connection.user": "scan",
-    "connection.password": "PASSWORD",
-    "insert.mode": "insert",
-    "table.whitelist": "ledger_entries",
-    "mode": "insert"
+    "config": {
+      "connector.class": "io.confluent.jdbc.JdbcSinkConnector",
+      "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
+      "connection.user": "scan",
+      "connection.password": "PASSWORD",
+      "insert.mode": "insert",
+      "table.whitelist": "ledger_entries",
+      "mode": "insert",
+      "transforms": "route,stripPrefix",
+      "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+      "transforms.route.regex": "(fiatgodx\\.)?(.+)",
+      "transforms.route.replacement": "$2",
+      "transforms.stripPrefix.type": "org.apache.kafka.connect.transforms.RegexRouter",
+      "transforms.stripPrefix.regex": "fiatgodx\\.",
+      "transforms.stripPrefix.replacement": ""
+    }
   }'\
 ```
 
