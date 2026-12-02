@@ -69,7 +69,8 @@ procedure than the one used to patch it:
 
 - **install**: fresh node, empty data directory. Run the pre-deploy gate first —
   `deploy/deploy gate`, no node: selftests, explorer, coins, worst severity wins, skipped
-  checks named — then `deploy/bootstrap-deploy.sh` provisions the database, the Connect
+  checks named (a check that cannot run, or coins finding no timestamp provider, is
+  `NOT RUN` rather than a failure) — then `deploy/bootstrap-deploy.sh` provisions the database, the Connect
   worker and the connectors and runs `make verify`. The gate is a separate target because its
   checks are about the machine (`pytest`, a probe script, a live coins endpoint), not
   prerequisites for provisioning a node; `install` names it and does not run it.

@@ -516,13 +516,32 @@ cmd_recon() {
 # `set -e`: selftests, then the explorer check, then the coins check, stopping
 # at the first failure. The sequence and the highest-severity result are kept;
 # the short-circuit is deliberately dropped, so one failure does not hide the
-# state of the other two checks. A check that cannot run at all (pytest not
-# installed, its script absent) is skipped and reported as NOT RUN, and is named
-# in the summary; a check that runs keeps its own code.
+# state of the other two checks.
 #
-# scripts/gate.py is the project's implementation of the sequence and is used
-# whenever all three checks are runnable. The wrapper runs them itself only to
-# add the skip behaviour gate.py does not have.
+# The checks are run here rather than by handing over to scripts/gate.py,
+# because the gate has two readings gate.py cannot express: a check that cannot
+# run is skipped as NOT RUN, and a coins check that finds no timestamp provider
+# at all has not produced a verdict about the node either. The sequence, the
+# commands and the severity order are gate.py's.
+
+# The coins check reports `unreadable-timestamp` both for data it could not
+# parse and for a machine with no timestamp source configured. Only the second
+# is "nothing to report": its JSON has `source: null` and no `error`.
+coins_has_no_source() { # coins_check.py --json on stdin
+  python3 -c '
+import json, sys
+try:
+    result = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+no_source = (
+    result.get("status") == "unreadable-timestamp"
+    and result.get("source") is None
+    and "error" not in result
+)
+sys.exit(0 if no_source else 1)
+' 2>/dev/null
+}
 
 gate_check() { # label, skip reason (empty when it can run), command...
   local label=$1 reason=$2
@@ -568,16 +587,26 @@ run_gate() {
     [ -f "$ROOT_DIR/scripts/explorer_check.py" ] || explorer_reason='scripts/explorer_check.py missing'
     [ -f "$ROOT_DIR/scripts/coins_check.py" ] || coins_reason='scripts/coins_check.py missing'
 
-    if [ -z "$pytest_reason$explorer_reason$coins_reason" ]; then
-      ( cd "$ROOT_DIR" && python3 scripts/gate.py )
-      rc=$(norm "$?")
-      gate_report "$rc"
-      return "$rc"
-    fi
-
-    gate_check selftests "$pytest_reason" python3 -m pytest scripts/test_coins_check.py -q
+    gate_check selftests "$pytest_reason" python3 -m pytest scripts/test_coins_check.py -v
     gate_check explorer "$explorer_reason" python3 scripts/explorer_check.py --check
-    gate_check coins "$coins_reason" python3 scripts/coins_check.py --coins-check
+
+    if [ -n "$coins_reason" ]; then
+      note "coins: NOT RUN -- $coins_reason"
+      skipped+=("coins ($coins_reason)")
+      codes+=("$E_NOTRUN")
+    else
+      local coins_json
+      note 'coins: running scripts/coins_check.py --coins-check --json'
+      coins_json=$( cd "$ROOT_DIR" && python3 scripts/coins_check.py --coins-check --json 2>/dev/null )
+      rc=$(norm "$?")
+      if [ "$rc" = "$E_HARNESS" ] && printf '%s' "$coins_json" | coins_has_no_source; then
+        note 'coins: NOT RUN -- unreadable-timestamp with no source: no timestamp provider is configured'
+        skipped+=('coins (no timestamp provider)')
+        codes+=("$E_NOTRUN")
+      else
+        codes+=("$rc")
+      fi
+    fi
 
     rc=$(worst "${codes[@]}")
     gate_report "$rc"

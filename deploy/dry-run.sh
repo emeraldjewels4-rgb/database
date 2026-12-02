@@ -8,9 +8,10 @@
 #
 # Covers steps 1, 5, 9, 10 and 15. Step 14's staging guards need a commit and
 # are not replayed; nothing here writes to this checkout. The pre-deploy gate
-# is run as its own target and its code reported, not required to be 0: install
-# and upgrade are judged on the deposit alone, so they must reach 4 whatever the
-# machine's gate says. recon is
+# is run as its own target: its code is asserted only when nothing on the
+# machine can check (all NOT RUN), because otherwise it reports the machine's
+# own state. install and upgrade are judged on the deposit alone, so they must
+# reach 4 whatever the gate says. recon is
 # checked against its own code too: 3 while scripts/recon_check.py is missing,
 # and verify against the worst of that and its NOT RUN checks.
 #
@@ -132,9 +133,21 @@ fi
 
 deploy/deploy gate >"$WORK/gate.log" 2>&1
 gate_rc=$?
-pass "step 15: gate reports $gate_rc (separate target)"
 
-# The gate is the machine's verdict; install and upgrade are the deposit's.
+# The gate is the machine's verdict, so its code is asserted only where the
+# checklist fixes it: when no check can run at all -- no pytest, no explorer
+# script, no timestamp provider -- every check is NOT RUN and the gate is 4.
+nothing_runnable=1
+( cd "$WORK" && python3 -c 'import pytest' ) >/dev/null 2>&1 && nothing_runnable=0
+[ -f scripts/explorer_check.py ] && nothing_runnable=0
+python3 scripts/coins_check.py --coins-check --json 2>/dev/null | grep -q '"source": null' || nothing_runnable=0
+if [ "$nothing_runnable" = 1 ]; then
+  check "step 15: gate is NOT RUN when nothing can run" 4 "$gate_rc"
+else
+  pass "step 15: gate reports $gate_rc (checks available; code not asserted)"
+fi
+
+# install and upgrade are the deposit's code.
 for target in install upgrade; do
   deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
   check "step 15: $target" 4 $?

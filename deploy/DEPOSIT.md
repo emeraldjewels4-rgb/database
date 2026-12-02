@@ -255,7 +255,7 @@ From the repo root, with `deploy/secrets.env` in place. Deploy commands go throu
 exit `0` or `2`, so it is not what you judge the deposit by.
 
 ```sh
-deploy/deploy gate                  # separate pre-flight: worst of selftests, explorer, coins
+deploy/deploy gate                  # separate pre-flight; 4 NOT RUN when nothing on the machine can check
 deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, nothing executed on a node
 deploy/deploy upgrade NODE=<node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
 deploy/deploy verify  NODE=<node>   # 4 NOT RUN   -- placeholders, and recon 0 or 4; see below
@@ -273,11 +273,14 @@ What each code means here:
   their code describes the deposit, and a machine without that tooling still reaches `4 NOT
   RUN` instead of being stuck at the gate forever. Run it before deploying.
 
-  A check that **cannot run** (`pytest` missing, `scripts/explorer_check.py` or
-  `scripts/coins_check.py` absent) is skipped as `4 NOT RUN` and named in the gate's summary;
-  a check that **runs** keeps its own code. On this tree the gate reports `2`: selftests and
-  explorer are skipped, and the coins check runs and returns `2` (`unreadable-timestamp`, no
-  timestamp source configured).
+  A check that **cannot run** is skipped as `4 NOT RUN` and named in the gate's summary: that
+  covers `pytest` missing, `scripts/explorer_check.py` or `scripts/coins_check.py` absent, and
+  the coins check finding **no timestamp provider at all** — its `unreadable-timestamp` with
+  `source: null` and no `error`. A machine with no provider has not produced a verdict about
+  the node, so it must not read as a failure. A check that **runs** keeps its own code: a
+  malformed attestation still reports `2`, stale still `1`, an unconfigured refresh still `3`.
+  On this tree nothing can run, so the gate reports `4 NOT RUN` with all three named, and
+  `install` / `upgrade` are unaffected either way at `4`.
 - `4 NOT RUN` on `install`, `upgrade` and `verify` is the pass condition for this checklist:
   the deposit is complete and nothing has run against a node yet. Both documented paths are
   covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.
