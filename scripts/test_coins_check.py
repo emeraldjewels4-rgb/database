@@ -226,3 +226,91 @@ class TestBoundaryFloorZero:
         )
         assert code == 0
         assert result["age_seconds"] == 0
+
+
+import hashlib
+import hmac
+import json
+import time
+
+ATT_SECRET = "test-secret"
+ATT_SHARD = "shard-9999"
+ATT_ALLOWED = {ATT_SHARD}
+
+
+def _canonical(shard_id, merkle_root, valid_until):
+    return json.dumps(
+        {"shard_id": shard_id, "merkle_root": merkle_root, "valid_until": valid_until},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _sign(shard_id, merkle_root, valid_until, secret=ATT_SECRET):
+    return hmac.new(
+        secret.encode("utf-8"),
+        _canonical(shard_id, merkle_root, valid_until).encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _attestation(**overrides):
+    """A correctly signed attestation with one field optionally replaced."""
+    shard_id = overrides.get("shard_id", ATT_SHARD)
+    merkle_root = overrides.get("merkle_root", "ab" * 32)
+    valid_until = overrides.get("valid_until", int(time.time()) + 600)
+    attestation = {
+        "shard_id": shard_id,
+        "merkle_root": merkle_root,
+        "valid_until": valid_until,
+    }
+    attestation.update(overrides)
+    if "signature" not in overrides:
+        attestation["signature"] = _sign(shard_id, merkle_root, valid_until)
+    return attestation
+
+
+class TestAttestationExitCodes:
+    """One case per attestation outcome, each signed so only the intended check can fail."""
+
+    def test_exit_64_empty_secret_refused(self):
+        """An empty secret is refused, not used as an HMAC key.
+
+        The signature below is exactly what HMAC with an empty key produces, so
+        before the guard this attestation verified as fresh (exit 0) — that is
+        the forgery an unset secret used to accept.
+        """
+        attestation = _attestation()
+        forged = _sign(
+            attestation["shard_id"],
+            attestation["merkle_root"],
+            attestation["valid_until"],
+            secret="",
+        )
+        assert forged != attestation["signature"]
+        attestation["signature"] = forged
+
+        for empty in ("", b"", None):
+            code, result = coins_check(
+                attestation=attestation, allowed_shards=ATT_ALLOWED, secret=empty
+            )
+            assert code == 64
+            assert result["status"] == "invalid-usage"
+            assert "secret" in result["error"]
+
+    def test_exit_64_secret_env_unset(self, monkeypatch):
+        """COINS_ATTESTATION_SECRET unset in the deployment → 64, not a pass."""
+        monkeypatch.delenv("COINS_ATTESTATION_SECRET", raising=False)
+        monkeypatch.delenv("ATTESTATION_SECRET", raising=False)
+
+        attestation = _attestation()
+        attestation["signature"] = _sign(
+            attestation["shard_id"],
+            attestation["merkle_root"],
+            attestation["valid_until"],
+            secret="",
+        )
+        code, result = coins_check(attestation=attestation, allowed_shards=ATT_ALLOWED)
+        assert code == 64
+        assert result["status"] == "invalid-usage"
+        assert "COINS_ATTESTATION_SECRET" in result["error"]
