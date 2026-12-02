@@ -112,9 +112,11 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   - `sink-ledger.json` stays insert-only on purpose: it drops the tombstone
     (`drop.tombstones: true`) and sets neither `delete.enabled` nor `pk.mode`, so
     `ledger_entries` only ever receives inserts and updates. A delete therefore cannot remove or
-    overwrite a ledger row through replication — and equally, a re-delivered value record fails
-    as a duplicate-key error that stops the task (loud, with no DLQ configured) instead of
-    silently overwriting an audit row the way an `upsert` would.
+    overwrite a ledger row through replication — and equally, a re-delivered value record
+    collides with the key already there: with `errors.tolerance: all` and
+    `errors.deadletterqueue.topic.name: connect-dlq` set on this connector, the record is written
+    to the DLQ and the task keeps running, instead of silently overwriting an audit row the way
+    an `upsert` would. Quarantine is not application: the row is still not written.
   - Consequence to expect: a ledger row deleted on its origin **stays** in the other nodes'
     ledgers. Ledger row counts diverge by design after a delete; reconciliation must not treat
     that as drift. `sql/schema.sql` has no `AFTER DELETE` trigger: a ledger row records that money
@@ -154,12 +156,41 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   contract, not a definition.
 - Still open: `pk.mode: record_key` needs a non-null record key, so a captured table with no
   primary key fails the sink — `accounts` and `settings` have no DDL in this repository, so
-  their keys are unverified; no DLQ (`errors.tolerance`,
-  `errors.deadletterqueue.topic.name`) is configured, so any record-level error still stops the
-  task; and none of this has run against a Connect worker.
-- **No DLQ is configured.** `dlq.topic.name` is not a connector setting, and no connector sets
-  `errors.tolerance` or `errors.deadletterqueue.topic.name` — so any record-level error still
-  stops the task.
+  their keys are unverified; and none of this has run against a Connect worker.
+- **The ledger sink quarantines record-level errors; nothing else does.** `sink-ledger.json` sets
+  `errors.tolerance: all`, `errors.log.enable: true`,
+  `errors.deadletterqueue.topic.name: connect-dlq` and
+  `errors.deadletterqueue.context.headers.enable: true`, so a record the sink cannot write — the
+  re-delivered ledger row above is the expected case — goes to `connect-dlq` with the error
+  context in its headers and the task stays `RUNNING`. The caveats matter more than the setting:
+  - `errors.tolerance: all` is not duplicate-key-specific. It covers every record-level error at
+    every stage (key/value conversion, each transform, the sink write), so a malformed ledger
+    record, a type mismatch or a transform failure now also lands in the DLQ instead of stopping
+    the connector. The DLQ becomes the place to look for **all** bad ledger records, not just
+    collisions.
+  - It does not cover non-record errors: a wrong password, an unreachable broker or a dropped
+    connection still fails the task. Quarantine only covers records that were read and could not
+    be written.
+  - The topic has to exist. Create `connect-dlq` with replication 3 before deploying; otherwise
+    the sink depends on broker auto-creation, and with auto-creation off the first tolerated
+    failure makes the task fail anyway — the DLQ write is the thing that throws.
+    `errors.deadletterqueue.topic.replication.factor` is a worker property, not a connector one,
+    and is unset here, so a topic Connect creates itself may have whatever default the worker
+    uses (commonly 1) — a single-broker DLQ in a three-node stack.
+  - `errors.log.include.messages` is deliberately **not** set: the ledger carries money amounts,
+    and that property copies record values into the Connect log. Context headers carry the topic,
+    partition, offset and exception instead.
+  - A quarantined record is kept, not applied. The node stays behind until someone replays or
+    discards it; the DLQ is an ordinary Kafka topic, so ordinary retention applies and a record
+    can expire unread. Quarantine trades a stopped task for an invisible gap — alert on the DLQ
+    topic's lag, not on the sink's state.
+  - DLQ records keep the original key, so a replay after the cause is fixed re-uses the same key.
+  - `sink-mutable.json` sets none of this: its `upsert` absorbs a re-delivered record, so it has
+    no duplicate-key failure to quarantine.
+- `dlq.topic.name` in `deploy/connect-distributed.properties` is still not the connector
+  property: the connector reads `errors.deadletterqueue.topic.name`. The worker file's key is the
+  placeholder named above, kept so the two names line up by value (`connect-dlq`), not because a
+  worker reads it.
 - None of the connector section above has run against a Connect worker.
 - `kafka-connect/OriginNodePredicate.java` is source only, and not wired in: no connector or
   properties file references it (the properties' `drop.origin.node.*` point at `RemoveField`),

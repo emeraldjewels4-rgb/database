@@ -137,6 +137,10 @@ curl -X POST -H "Content-Type: application/json" \
       "connection.password": "PASSWORD",
       "insert.mode": "insert",
       "topics": "fiatgodx.ledger_entries",
+      "errors.tolerance": "all",
+      "errors.log.enable": "true",
+      "errors.deadletterqueue.topic.name": "connect-dlq",
+      "errors.deadletterqueue.context.headers.enable": "true",
       "transforms": "unwrap,route,stripPrefix",
       "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
       "transforms.unwrap.drop.tombstones": "true",
@@ -168,11 +172,64 @@ The two sinks then differ, because the tables differ in kind:
   `delete.enabled` nor `pk.mode`. `ledger_entries` stays insert-only: the ledger sink sees inserts
   and updates only, never a delete, so an audit row cannot be removed or overwritten by
   replication. The cost is divergence — a row deleted on its origin stays in the other nodes'
-  ledgers, and reconciliation has to expect that difference instead of treating it as drift.
+  ledgers, and reconciliation has to expect that difference instead of treating it as drift. A
+  re-delivered record is the other cost: `insert.mode: insert` collides with the key already in
+  the table, so the ledger sink is the one connector here with `errors.tolerance` set (see the
+  dead-letter queue section below).
 
 Compaction is **conditional**: the tombstone is what would let a compacted topic drop the key, but
 no `cleanup.policy` or `delete.retention.ms` is set in this repository, so whether and when such a
 key is purged is decided outside it.
+
+### Dead-letter queue (ledger sink only)
+
+`deploy/connectors/sink-ledger.json` sets four error properties:
+
+| property | value | why |
+| --- | --- | --- |
+| `errors.tolerance` | `all` | keep the task `RUNNING` when one record cannot be written |
+| `errors.log.enable` | `true` | record the failure in the Connect log (context, not the value) |
+| `errors.deadletterqueue.topic.name` | `connect-dlq` | where the record is quarantined |
+| `errors.deadletterqueue.context.headers.enable` | `true` | add topic, partition, offset and exception headers |
+
+Without these, a re-delivered `ledger_entries` record fails `insert.mode: insert` as a
+duplicate-key error and stops the task; there is no retry, so replication for every topic on that
+connector halts until someone intervenes. With them, the record is written to `connect-dlq` and the
+task continues — but the record is **not applied**, so the node is behind until it is dealt with.
+
+```bash
+# Create the DLQ before deploying the connector: replication 3, matching a 3-node stack.
+# errors.deadletterqueue.topic.replication.factor is a *worker* property, so a topic Connect
+# creates on its own may come out with the worker default (commonly 1).
+kafka-topics.sh --bootstrap-server localhost:9072 --create --if-not-exists \
+  --topic connect-dlq --partitions 3 --replication-factor 3 \
+  --config retention.ms=604800000
+
+# See what was quarantined, with Connect's headers and the original key
+kafka-console-consumer.sh --bootstrap-server localhost:9072 --topic connect-dlq \
+  --from-beginning --property print.key=true --property print.headers=true
+
+# Replay one record back onto the topic the sink reads, after fixing the cause
+kafka-console-consumer.sh --bootstrap-server localhost:9072 --topic connect-dlq \
+  --max-messages 1 --property print.key=true --property print.headers=false \
+  | kafka-console-producer.sh --bootstrap-server localhost:9072 --topic fiatgodx.ledger_entries
+```
+
+Three things to keep in mind. `errors.tolerance: all` is not duplicate-key-specific: it covers
+every record-level error at every stage — key and value conversion, each transform, the sink write
+— so the DLQ also collects malformed records and type mismatches that would previously have
+stopped the connector loudly. It does **not** cover non-record failures such as a bad password or
+an unreachable broker; those still fail the task. And the DLQ is a normal topic with normal
+retention, so a quarantined record can expire unread: alert on the topic rather than on the sink's
+state, because a `RUNNING` task says nothing about whether its records were applied.
+
+`errors.log.include.messages` is deliberately not set: it would copy ledger values — money
+amounts — into the Connect log. The context headers already carry the topic, partition, offset and
+exception class, which is what a replay needs.
+
+Only the ledger sink is configured this way. `sink-mutable.json` uses `insert.mode: upsert`, which
+absorbs a re-delivered record, so it has no duplicate-key failure to quarantine and no DLQ of its
+own; its failures still stop the task for both `accounts` and `settings`.
 
 Only the mutable sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
 record key — which the connector requires for `insert.mode: upsert` and which `delete.enabled`
