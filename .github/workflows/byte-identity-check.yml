@@ -1,0 +1,58 @@
+name: Cross-Repo Byte-Identity Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-byte-identity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout this repo (database)
+        uses: actions/checkout@v4
+        with:
+          path: this-repo
+
+      - name: Checkout other repo (lovewebconnection-cli)
+        uses: actions/checkout@v4
+        with:
+          repository: emeraldjewels4-rgb/lovewebconnection-cli
+          path: other-repo
+
+      - name: Compare shared files by SHA-256
+        run: |
+          set -euo pipefail
+
+          # Format: "this_path|other_path"
+          pairs=(
+            "scripts/coins_check.py|ops/coins_check.py"
+            "scripts/gate.py|ops/gate.py"
+            "scripts/test_coins_check.py|ops/test_coins_check.py"
+            "scripts/recon-wrapper.sh|ops/recon-wrapper.sh"
+            "deploy/logrotate.d/recon-wrapper|deploy/logrotate.d/recon-wrapper"
+            "deploy/cron.d/recon-wrapper|deploy/cron.d/recon-wrapper"
+          )
+
+          fail=0
+          for pair in "${pairs[@]}"; do
+            IFS='|' read -r this_path other_path <<< "$pair"
+            this_hash=$(sha256sum "this-repo/${this_path}" | awk '{print $1}')
+            other_hash=$(sha256sum "other-repo/${other_path}" | awk '{print $1}')
+            if [ "$this_hash" != "$other_hash" ]; then
+              echo "::error::Divergence: ${this_path} (${this_hash}) != ${other_path} (${other_hash})"
+              fail=1
+            else
+              echo "✓ ${this_path} == ${other_path} (${this_hash})"
+            fi
+          done
+
+          if [ "$fail" -ne 0 ]; then
+            echo ""
+            echo "ERROR: Shared files have diverged between emeraldjewels4-rgb/database and emeraldjewels4-rgb/lovewebconnection-cli"
+            exit 1
+          fi
+
+          echo ""
+          echo "All shared files are byte-identical. ✓"

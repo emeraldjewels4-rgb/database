@@ -1,0 +1,20 @@
+{
+  "name": "jdbc-sink-mutable-1",
+  "config": {
+    "connector.class": "io.confluent.jdbc.JdbcSinkConnector",
+    "connection.url": "jdbc:mysql://HOST:3306/fiatgodx_scan",
+    "connection.user": "scan",
+    "connection.password": "PASSWORD",
+    "insert.mode": "upsert",
+    "table.whitelist": "accounts,settings",
+    "mode": "upsert",
+    "update.key": "id",
+    "transforms": "route,stripPrefix",
+    "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+    "transforms.route.regex": "(fiatgodx\\.)?(.+)",
+    "transforms.route.replacement": "$2",
+    "transforms.stripPrefix.type": "org.apache.kafka.connect.transforms.RegexRouter",
+    "transforms.stripPrefix.regex": "fiatgodx\\.",
+    "transforms.stripPrefix.replacement": ""
+  }
+}

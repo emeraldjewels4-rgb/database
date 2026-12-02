@@ -12,12 +12,9 @@ no runtime state and no database dumps are stored here.
 | Item | State |
 | --- | --- |
 | Repository created | done (private) |
-| Script and config deposit | pending: `deploy/DEPOSIT.md` is the ordered checklist; the working-project files are not mirrored yet |
-| Install / upgrade paths | skeleton published (`deploy/bootstrap-deploy.sh`, `deploy/deploy`, `deploy/Makefile`); steps and checks report NOT RUN until the deposit lands |
+| Script and config deposit | partly landed: the working-project files are on `main` at their own paths (`deploy/connectors/*.json` without node suffixes, `deploy/cron.d/`, `deploy/logrotate.d/`, `docs/DATABASE-OPTIONS.md`); `deploy/DEPOSIT.md` describes the intended layout and the two do not agree yet |
+| Install / upgrade paths | skeleton published (`deploy/bootstrap-deploy.sh`, `deploy/deploy`, `deploy/Makefile`); steps and checks report NOT RUN until the deposit matches the layout below |
 | Deployment to the nodes | not run |
-
-The scripts already exist in the working project on the operator's machine. They are mirrored
-here in one commit once that machine is reachable, so this repo and the project never diverge.
 
 ## Intended layout
 
@@ -49,6 +46,20 @@ here in one commit once that machine is reachable, so this repo and the project 
   runbook.md                   one-page operator checklist
 ```
 
+### Key Design Elements
+- **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
+- **MariaDB per node**: `ledger_entries` (insert-only), `cached_balance` (trigger-maintained), `origin_node` includes `x10`
+- **Kafka Connect**: Debezium source (drops `origin_node` events from other nodes), JDBC sinks (upsert for mutable, insert-only for `ledger_entries`), `OriginNodePredicate` fails closed on null/unknown origin
+- **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
+- **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `4` unreachable, `64` usage; stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is invalid
+- **Pre-deploy gate**: selftests → explorer → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`
+- **Debezium sources**: must drop events whose `origin_node` is the other node
+- **JDBC sinks**: upsert for mutable tables, insert-only for `ledger_entries`, DLQ, prefix-stripping `RegexRouter`
+- **`apply_consumer.py`**: treats `transactions` as mutable, excludes immutable columns, retries failed applies, lazy connections, whitelists tables
+- **`x10_push.php`**: prepared statements, omits `id`, checks errors, wraps batches in transactions
+- **Test table**: 80 rows (1–80); rows 7, 56 corrected; 16–27 = `1`; 33–40 = `3`; harness-error, not-run, invalid-usage rows added
+- **Runbook**: one-page operator checklist; pointers to the database-options commands and README cPanel section
+
 ## Install, upgrade, update
 
 All three paths are the same entry point, so a node is never brought up by a different
@@ -71,5 +82,8 @@ Every check in this bundle shares one vocabulary: `0` PASS, `1` FAIL, `2` HARNES
 
 ## What is not done yet
 
-The deposit, the install and the upgrade run, and the connectors' registration on the three
-nodes are all still outstanding. Nothing has been deployed to or executed on any node.
+The deposit still has to be reconciled with the layout above — the per-node connector
+filenames, `scripts/cron/recon-wrapper.sh`, `scripts/logrotate/recon`,
+`scripts/recon_check.py` and `deploy/DATABASE-OPTIONS.md` are at other paths or absent. The
+install and upgrade run, and the connectors' registration on the three nodes, are also still
+outstanding. Nothing has been deployed to or executed on any node.
