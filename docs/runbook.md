@@ -24,12 +24,15 @@ Two implementations, the same three checks in the same order: `deploy/deploy gat
    repository. `gate.py` checks for it before running and returns `2 HARNESS ERROR`, naming the
    missing path: a step that cannot exist yet is not a step that merely did not run, and `4`
    ranks below a failure, so counting it as not-run would let the gate pass without it. The
-   shell path names it in the skipped list and skips it with `4`.
+   shell path does the same: it names the missing script and reports `2 HARNESS ERROR`, so
+   neither implementation lists a missing check as skipped.
 3. **Coins** — `scripts/coins_check.py --coins-check --json`. The shell path treats
    "unreadable-timestamp with no source" (no timestamp provider configured) as `4 NOT RUN` and
    uses any other code as-is; `gate.py` passes the checker no data at all, so its coins step is `2`.
 
-A check that did not run is always named in the `== gate: <code>; skipped: <list> ==` line.
+A step that was not run, or could not be run, is always named in the `== gate: <code> ==`
+summary: `; harness error: <list>` for a check script that is missing, `; skipped: <list>` for one
+that had nothing to work with.
 
 ## Aggregation
 The two implementations rank severity differently. Do not read one ladder into the other:
@@ -203,8 +206,8 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Node provisioning on three hosts
 - Install `deploy/cron.d/recon-wrapper` and `deploy/logrotate.d/recon-wrapper` on the hosts
 - Supply `scripts/recon_check.py` — the schedule is in place, the checker is not
-- `scripts/explorer_check.py` — absent, so `scripts/gate.py` exits `2 HARNESS ERROR` and names
-  the path rather than reporting the step as `4 NOT RUN`; the shell gate lists it as skipped
+- `scripts/explorer_check.py` — absent, so both gate implementations exit `2 HARNESS ERROR` and
+  name the path rather than reporting the step as `4 NOT RUN`
 - Hand the coins check a live status/body — the gate supplies neither today
 - Cross-node `id` allocation — the schema has no offset or UUID strategy
 - Kafka Connect: a real 3-node worker config, DLQ/`errors.*` settings, origin filtering as

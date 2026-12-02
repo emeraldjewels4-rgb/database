@@ -151,9 +151,10 @@ pass "step 15: gate reports $gate_rc (the machine's code; see the decision table
 
 # --- the gate's fallback for a machine without scripts/gate.py --------------
 # That branch runs the three commands main called -- selftest, explorer, coins --
-# from /opt/scripts, in order, worst severity wins, a missing command skipped as
-# NOT RUN. A copy of deploy/ has no scripts/ beside it, and OPT_SCRIPTS points
-# the branch at a stand-in instead of writing to /opt.
+# from /opt/scripts, in order, worst severity wins, a missing command reported as
+# HARNESS ERROR (2) rather than skipped, the way scripts/gate.py reports a
+# missing script. A copy of deploy/ has no scripts/ beside it, and OPT_SCRIPTS
+# points the branch at a stand-in instead of writing to /opt.
 FB_TREE=$(mktemp -d "${TMPDIR:-/tmp}/gate-fallback.XXXXXX") || {
   printf 'HARNESS ERROR: cannot create a temporary fallback directory\n' >&2
   exit 2
@@ -185,13 +186,13 @@ check "fallback: commands run in the order selftest, explorer, coins" \
 rm -f "$FB_TREE/bin/explorer.sh"
 : >"$ORDER"
 fb_gate "$FB_TREE/skip.log"
-check "fallback: a missing command does not change the worst code" 3 $?
+check "fallback: the missing command is the worst code (2 > 3 in rc_rank)" 2 $?
 check "fallback: the remaining two still run in order" \
   "selftest.sh coins-check.sh " "$(tr '\n' ' ' <"$ORDER")"
-if grep -q 'explorer.sh: NOT RUN' "$FB_TREE/skip.log"; then
-  pass "fallback: the missing command is named as NOT RUN"
+if grep -q 'explorer.sh: HARNESS ERROR' "$FB_TREE/skip.log"; then
+  pass "fallback: the missing command is named as a harness error"
 else
-  fail "fallback: the missing command is not named as NOT RUN"
+  fail "fallback: the missing command is not named as a harness error"
 fi
 
 fb_script explorer.sh 0
