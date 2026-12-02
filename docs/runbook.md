@@ -21,7 +21,10 @@ Two implementations, the same three checks in the same order: `deploy/deploy gat
 1. **Selftests** — `python3 -m pytest scripts/test_coins_check.py -v`. The shell path skips this
    with `4` when `pytest` cannot be imported, and names the reason.
 2. **Explorer** — `python3 scripts/explorer_check.py --check`. That file is not in this
-   repository, so the step is `4 NOT RUN` here; the shell path names it in the skipped list.
+   repository. `gate.py` checks for it before running and returns `2 HARNESS ERROR`, naming the
+   missing path: a step that cannot exist yet is not a step that merely did not run, and `4`
+   ranks below a failure, so counting it as not-run would let the gate pass without it. The
+   shell path names it in the skipped list and skips it with `4`.
 3. **Coins** — `scripts/coins_check.py --coins-check --json`. The shell path treats
    "unreadable-timestamp with no source" (no timestamp provider configured) as `4 NOT RUN` and
    uses any other code as-is; `gate.py` passes the checker no data at all, so its coins step is `2`.
@@ -200,7 +203,8 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Node provisioning on three hosts
 - Install `deploy/cron.d/recon-wrapper` and `deploy/logrotate.d/recon-wrapper` on the hosts
 - Supply `scripts/recon_check.py` — the schedule is in place, the checker is not
-- `scripts/explorer_check.py` — the gate's explorer step is `4 NOT RUN` until it exists
+- `scripts/explorer_check.py` — absent, so `scripts/gate.py` exits `2 HARNESS ERROR` and names
+  the path rather than reporting the step as `4 NOT RUN`; the shell gate lists it as skipped
 - Hand the coins check a live status/body — the gate supplies neither today
 - Cross-node `id` allocation — the schema has no offset or UUID strategy
 - Kafka Connect: a real 3-node worker config, DLQ/`errors.*` settings, origin filtering as
