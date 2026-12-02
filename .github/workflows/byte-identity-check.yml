@@ -9,7 +9,12 @@ name: Cross-Repo Byte-Identity Check
 
 on:
   push:
-    branches: [main]
+    # Every branch head pushed under freebuff/** gets a run of its own, so a
+    # commit is checked even when its pull_request event never arrives. Added
+    # on 2026-12-02 after pull_request runs stopped being created for branch
+    # heads on this repository: pushes and PR head updates produced no run at
+    # all, while Actions stayed enabled and the workflow stayed active.
+    branches: [main, 'freebuff/**']
   pull_request:
     branches: [main]
   # Manual trigger for re-running a commit, checking an arbitrary ref, or
