@@ -41,7 +41,7 @@ no runtime state and no database dumps are stored here.
   verify-keys.sql              read-only primary-key probe for the captured tables
 /scripts
   apply_consumer.py            sink-side applier (mutable vs insert-only tables)
-  recon_check.py               operator-supplied read-only drift report (DEPOSIT step 7)
+  recon_check.py               read-only drift report for recon (DEPOSIT step 7)
   recon-wrapper.sh             validates config, passes the checker's code through
   x10_push.php                 batched push from x10, prepared statements, no id column
 /kafka-connect
@@ -94,11 +94,13 @@ Every check in this bundle shares one vocabulary: `0` PASS, `1` FAIL, `2` HARNES
 ## What is not done yet
 
 The install and upgrade run, and the connectors' registration on the three nodes, are still
-outstanding. `scripts/recon_check.py` is not in this repository: it is **operator-supplied** from
-the working project, and until it lands `recon` reports `3 BLOCKED` with `verify` inheriting that
-code. What it has to do is stated in `deploy/DEPOSIT.md` step 7 — read-only, compares each node's
-ledger against the others and reports divergence, takes `RECON_HOST`/`RECON_TOKEN` from the
-config the wrapper exports, and returns only `0` PASS (compared, no drift), `1` FAIL (drift),
+outstanding. `scripts/recon_check.py` is written, but it is not installed on any machine yet: it
+has to be copied to `/usr/local/bin` and given `RECON_HOST`/`RECON_TOKEN` in `/etc/recon/config`
+before the hourly wrapper can read anything, so `recon` reports `2 HARNESS ERROR` (empty
+`RECON_HOST`/`RECON_TOKEN`) with `verify` inheriting that code. Its contract is `deploy/DEPOSIT.md` step 7 — read-only, compares each node's
+ledger against the others and reports divergence, and the live key sets of `accounts` and
+`settings` once `sql/soft-delete.sql` is applied; it takes its inputs from the environment and
+returns only `0` PASS (compared, no drift), `1` FAIL (drift),
 `2` HARNESS ERROR (could not read or compare), `3` BLOCKED, `4` NOT RUN or `64` usage, never
 reporting `0` for "could not read". `scripts/explorer_check.py` is missing too, so that gate
 check cannot run: `scripts/gate.py` and the shell gate in `deploy/bootstrap-deploy.sh` both detect

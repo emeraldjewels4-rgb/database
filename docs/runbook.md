@@ -158,10 +158,14 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   executed spec is `scripts/test_coins_check.py` (pytest): age-source parsing, the exit codes
   and statuses above, and the floor-to-zero case.
 
-### Recon Checker (`scripts/recon_check.py`, operator-supplied)
+### Recon Checker (`scripts/recon_check.py`)
 
-- Not in this repository: until it is supplied, `recon` and `verify` report
-  `3 BLOCKED`. The contract is in `deploy/DEPOSIT.md` step 7.
+- In this repository. Copy it to `/usr/local/bin/recon_check.py` and `chmod +x`
+  it before enabling the cron entry — the wrapper executes the installed file.
+  Without `/etc/recon/config` supplying `RECON_HOST` and `RECON_TOKEN` it exits
+  `2 HARNESS ERROR`; a node it cannot read (credential rejected, endpoint
+  unreachable, table without `deleted_at`) is `3 BLOCKED`. The contract is
+  `deploy/DEPOSIT.md` step 7; the inputs are documented at the top of the file.
 - **Neither caller passes positional arguments.** Node and connection details
   reach the checker through the environment, so the two paths give it the same
   inputs:
@@ -222,7 +226,8 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Full local project mirror (pending computer reachable)
 - Node provisioning on three hosts
 - Install `deploy/cron.d/recon-wrapper` and `deploy/logrotate.d/recon-wrapper` on the hosts
-- Supply `scripts/recon_check.py` — the schedule is in place, the checker is not
+- Install `scripts/recon_check.py` as `/usr/local/bin/recon_check.py` — the checker is written,
+  the install and its `/etc/recon/config` entry are not
 - `scripts/explorer_check.py` — absent, so both gate implementations exit `2 HARNESS ERROR` and
   name the path rather than reporting the step as `4 NOT RUN`
 - Hand the coins check a live status/body — the gate supplies neither today
