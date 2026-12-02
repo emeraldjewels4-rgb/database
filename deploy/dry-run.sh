@@ -7,14 +7,14 @@
 # deploy commands from step 15.
 #
 # Covers steps 1, 5, 9, 10 and 15, the gate's /opt/scripts fallback against a
-# stand-in directory, and its decision table (deploy/test-gate-cases.sh). Step 14's staging guards need a commit and are not
-# replayed; nothing here writes to this checkout. The pre-deploy gate
-# is run as its own target: its code is asserted only when nothing on the
-# machine can check (all NOT RUN), because otherwise it reports the machine's
-# own state. install and upgrade are judged on the deposit alone, so they must
-# reach 4 whatever the gate says. recon is
-# checked against its own code too: 3 while scripts/recon_check.py is missing,
-# and verify against the worst of that and its NOT RUN checks.
+# stand-in directory, and its decision table (deploy/test-gate-cases.sh). Step
+# 14's staging guards need a commit and are not replayed; nothing here writes to
+# this checkout. The pre-deploy gate is run as its own target and its code is
+# only reported, never asserted: it is the machine's own state, and its NOT RUN
+# readings are pinned by the decision table instead. install and upgrade are
+# judged on the deposit alone, so they must reach 4 whatever the gate says;
+# recon is checked against its own code too (3 while scripts/recon_check.py is
+# missing), and verify against the worst of that and its NOT RUN checks.
 #
 # Exit: 0 every check passed,
 #       1 a check failed, 2 the harness could not run, 64 usage.
@@ -24,7 +24,7 @@
 set -u
 
 usage() {
-  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^$/{/^$/d;s/^# \{0,1\}//;p}' "$0"
   exit 64
 }
 
@@ -142,21 +142,12 @@ fi
 
 # ---------------------------------------------------------------- step 15
 
+# The gate is the machine's verdict, so only its code is reported here and not
+# asserted: whether a check can run depends on this host. The NOT RUN readings
+# are pinned deterministically by deploy/test-gate-cases.sh, below.
 deploy/deploy gate >"$WORK/gate.log" 2>&1
 gate_rc=$?
-
-# The gate is the machine's verdict, so its code is asserted only where the
-# checklist fixes it: when no check can run at all -- no pytest, no explorer
-# script, no timestamp provider -- every check is NOT RUN and the gate is 4.
-nothing_runnable=1
-( cd "$WORK" && python3 -c 'import pytest' ) >/dev/null 2>&1 && nothing_runnable=0
-[ -f scripts/explorer_check.py ] && nothing_runnable=0
-python3 scripts/coins_check.py --coins-check --json 2>/dev/null | grep -q '"source": null' || nothing_runnable=0
-if [ "$nothing_runnable" = 1 ]; then
-  check "step 15: gate is NOT RUN when nothing can run" 4 "$gate_rc"
-else
-  pass "step 15: gate reports $gate_rc (checks available; code not asserted)"
-fi
+pass "step 15: gate reports $gate_rc (the machine's code; see the decision table)"
 
 # --- the gate's fallback for a machine without scripts/gate.py --------------
 # That branch runs the three commands main called -- selftest, explorer, coins --
