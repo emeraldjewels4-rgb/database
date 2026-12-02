@@ -5,6 +5,7 @@
 #   deploy/deploy upgrade NODE=<node>
 #   deploy/deploy verify  NODE=<node>
 #   deploy/deploy recon   NODE=<node>
+#   deploy/deploy gate            (no node: the gate checks the machine)
 #
 # make(1) exits 0 on success and 2 on any failing recipe, so `make install` can
 # never return 3, 4 or 64. This maps the same target names onto

@@ -252,7 +252,7 @@ From the repo root, with `deploy/secrets.env` in place. Deploy commands go throu
 exit `0` or `2`, so it is not what you judge the deposit by.
 
 ```sh
-deploy/deploy gate    NODE=<node>   # pre-deploy gate: worst of selftests, explorer, coins
+deploy/deploy gate                  # pre-deploy gate: worst of selftests, explorer, coins (no node)
 deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, given a gate that passed or did not run
 deploy/deploy upgrade NODE=<node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
 deploy/deploy verify  NODE=<node>   # 4 NOT RUN   -- placeholders, and recon 0 or 4; see below

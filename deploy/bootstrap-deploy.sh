@@ -112,6 +112,7 @@ blocked() { printf 'BLOCKED: %s\n' "$*" >&2; }
 usage() {
   cat >&2 <<EOF
 usage: $PROG <install|upgrade|verify|recon> <node>
+       $PROG gate
 
   install   fresh node, empty data directory: provision the database, the
             Connect worker and the connectors, then run 'make verify'
@@ -120,7 +121,8 @@ usage: $PROG <install|upgrade|verify|recon> <node>
   verify    run this node's share of the common checks ('make verify')
   recon     read-only drift report ('make recon')
   gate      pre-deploy gate on its own: selftests, explorer, coins, worst
-            severity wins; install and upgrade run it before anything else
+            severity wins; install and upgrade run it before anything else.
+            No node: the gate checks the machine, not a node
 
   <node>    node name; the connector files are deploy/connectors/source-mariadb-<node>.json,
             deploy/connectors/sink-<node>-mutable.json and sink-<node>-ledger.json
@@ -619,18 +621,24 @@ case $MODE in
     ;;
 esac
 
-if [ -z "$NODE" ]; then
-  printf '%s: %s needs a node name\n' "$PROG" "$MODE" >&2
-  usage
-  exit "$E_USAGE"
-fi
-
-case $NODE in
-  *[!A-Za-z0-9_-]*|[-_]*)
-    printf '%s: node name %s must match [A-Za-z0-9][A-Za-z0-9_-]*\n' "$PROG" "$NODE" >&2
+# The gate is a property of the machine, so it takes no node; the other four
+# targets act on exactly one named node.
+if [ "$MODE" = gate ]; then
+  [ -n "$NODE" ] && note "gate: ignoring node '$NODE' (the gate checks the machine, not a node)"
+else
+  if [ -z "$NODE" ]; then
+    printf '%s: %s needs a node name\n' "$PROG" "$MODE" >&2
+    usage
     exit "$E_USAGE"
-    ;;
-esac
+  fi
+
+  case $NODE in
+    *[!A-Za-z0-9_-]*|[-_]*)
+      printf '%s: node name %s must match [A-Za-z0-9][A-Za-z0-9_-]*\n' "$PROG" "$NODE" >&2
+      exit "$E_USAGE"
+      ;;
+  esac
+fi
 
 case $MODE in
   install|upgrade) cmd_deploy ;;

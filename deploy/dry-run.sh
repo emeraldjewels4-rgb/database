@@ -130,7 +130,7 @@ fi
 
 # ---------------------------------------------------------------- step 15
 
-deploy/deploy gate NODE="$NODE" >"$WORK/gate.log" 2>&1
+deploy/deploy gate >"$WORK/gate.log" 2>&1
 gate_rc=$?
 pass "step 15: gate reports $gate_rc"
 case $gate_rc in

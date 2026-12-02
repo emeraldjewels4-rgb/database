@@ -36,7 +36,8 @@ usage:
 	  '            no table drops, connectors re-registered under the same names' \
 	  '  verify    run this node against the shared checks (worst severity wins)' \
 	  '  recon     read-only drift report from scripts/recon_check.py' \
-	  '  gate      pre-deploy gate (selftests, explorer, coins; worst wins)' \
+	  '  gate      pre-deploy gate (selftests, explorer, coins; worst wins);' \
+	  '            no NODE needed -- it checks the machine, not a node' \
 	  '' \
 	  'exit: 0 PASS, 1 FAIL, 2 HARNESS ERROR, 3 BLOCKED, 4 NOT RUN, 64 usage' \
 	  '' \
@@ -64,6 +65,6 @@ recon: node
 	@$(BOOTSTRAP) recon '$(NODE)'
 
 # The pre-deploy gate install and upgrade run first. No NODE: the gate is about
-# the machine, not a node.
+# the machine, not a node, so this target has no node guard.
 gate:
-	@$(BOOTSTRAP) gate 'gate'
+	@$(BOOTSTRAP) gate
