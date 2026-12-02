@@ -276,6 +276,12 @@ What each code means here:
   their code describes the deposit, and a machine without that tooling still reaches `4 NOT
   RUN` instead of being stuck at the gate forever. Run it before deploying.
 
+  Without `scripts/gate.py` in the checkout the gate falls back to the machine-side commands
+  `main` called: `${OPT_SCRIPTS:-/opt/scripts}/{selftest,explorer,coins-check}.sh`, same order,
+  same aggregation, a missing one skipped as `4 NOT RUN`. `OPT_SCRIPTS` exists so
+  `deploy/dry-run.sh` can exercise that branch against a stand-in directory; a real machine
+  leaves it unset.
+
   A check that **cannot run** is skipped as `4 NOT RUN` and named in the gate's summary: that
   covers `pytest` missing, `scripts/explorer_check.py` or `scripts/coins_check.py` absent, and
   the coins check finding **no timestamp provider at all** — its `unreadable-timestamp` with

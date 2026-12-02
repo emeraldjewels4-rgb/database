@@ -50,6 +50,11 @@ set -uo pipefail
 
 PROG=${0##*/}
 DEPLOY_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# main's gate called the machine-side commands in /opt/scripts. The directory is
+# overridable so the fallback can be exercised without writing to /opt; "make
+# gate" on a real machine never sets it.
+OPT_SCRIPTS=${OPT_SCRIPTS:-/opt/scripts}
+
 ROOT_DIR=$(cd -- "$DEPLOY_DIR/.." && pwd)
 SECRETS_FILE=$DEPLOY_DIR/secrets.env
 
@@ -615,9 +620,9 @@ run_gate() {
 
   # No gate.py in this checkout: fall back to the machine-side commands main's
   # bootstrap-deploy.sh called, with the same sequence and aggregation.
-  if [ -x /opt/scripts/selftest.sh ]; then
+  if [ -x "$OPT_SCRIPTS/selftest.sh" ]; then
     local cmd
-    for cmd in /opt/scripts/selftest.sh /opt/scripts/explorer.sh /opt/scripts/coins-check.sh; do
+    for cmd in "$OPT_SCRIPTS/selftest.sh" "$OPT_SCRIPTS/explorer.sh" "$OPT_SCRIPTS/coins-check.sh"; do
       if [ -x "$cmd" ]; then
         note "$cmd: running"
         bash "$cmd"
@@ -633,7 +638,7 @@ run_gate() {
     return "$rc"
   fi
 
-  note 'gate: NOT RUN -- neither scripts/gate.py nor /opt/scripts/selftest.sh is present'
+  note "gate: NOT RUN -- neither scripts/gate.py nor $OPT_SCRIPTS/selftest.sh is present"
   gate_report "$E_NOTRUN"
   return "$E_NOTRUN"
 }

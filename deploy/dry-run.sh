@@ -6,8 +6,9 @@
 # stands here — no stub files and no invented connector names — plus the four
 # deploy commands from step 15.
 #
-# Covers steps 1, 5, 9, 10 and 15. Step 14's staging guards need a commit and
-# are not replayed; nothing here writes to this checkout. The pre-deploy gate
+# Covers steps 1, 5, 9, 10 and 15, and the gate's /opt/scripts fallback against
+# a stand-in directory. Step 14's staging guards need a commit and are not
+# replayed; nothing here writes to this checkout. The pre-deploy gate
 # is run as its own target: its code is asserted only when nothing on the
 # machine can check (all NOT RUN), because otherwise it reports the machine's
 # own state. install and upgrade are judged on the deposit alone, so they must
@@ -47,7 +48,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/deposit-dry-run.XXXXXX") || {
   printf 'HARNESS ERROR: cannot create a temporary directory\n' >&2
   exit 2
 }
-cleanup() { [ "${KEEP:-0}" = 1 ] || rm -rf "$WORK"; }
+cleanup() { [ "${KEEP:-0}" = 1 ] || rm -rf "$WORK" ${FB_TREE:+"$FB_TREE"}; }
 trap cleanup EXIT
 
 fails=0
@@ -156,6 +157,61 @@ if [ "$nothing_runnable" = 1 ]; then
 else
   pass "step 15: gate reports $gate_rc (checks available; code not asserted)"
 fi
+
+# --- the gate's fallback for a machine without scripts/gate.py --------------
+# That branch runs the three commands main called -- selftest, explorer, coins --
+# from /opt/scripts, in order, worst severity wins, a missing command skipped as
+# NOT RUN. A copy of deploy/ has no scripts/ beside it, and OPT_SCRIPTS points
+# the branch at a stand-in instead of writing to /opt.
+FB_TREE=$(mktemp -d "${TMPDIR:-/tmp}/gate-fallback.XXXXXX") || {
+  printf 'HARNESS ERROR: cannot create a temporary fallback directory\n' >&2
+  exit 2
+}
+cp -a "$WORK/deploy" "$FB_TREE/deploy" || exit 2
+mkdir -p "$FB_TREE/bin"
+ORDER=$FB_TREE/order
+fb_script() { # name, exit code
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'printf "%%s\\n" %q >> "${ORDER:?}"\n' "$1"
+    printf 'exit %s\n' "$2"
+  } >"$FB_TREE/bin/$1"
+  chmod +x "$FB_TREE/bin/$1"
+}
+fb_gate() { # log
+  OPT_SCRIPTS=$FB_TREE/bin ORDER=$ORDER "$FB_TREE/deploy/deploy" gate >"$1" 2>&1
+}
+
+fb_script selftest.sh 0
+fb_script explorer.sh 1
+fb_script coins-check.sh 3
+: >"$ORDER"
+fb_gate "$FB_TREE/both.log"
+check "fallback: worst of 0/1/3 is FAIL (1 > 3 in rc_rank)" 1 $?
+check "fallback: commands run in the order selftest, explorer, coins" \
+  "selftest.sh explorer.sh coins-check.sh " "$(tr '\n' ' ' <"$ORDER")"
+
+rm -f "$FB_TREE/bin/explorer.sh"
+: >"$ORDER"
+fb_gate "$FB_TREE/skip.log"
+check "fallback: a missing command does not change the worst code" 3 $?
+check "fallback: the remaining two still run in order" \
+  "selftest.sh coins-check.sh " "$(tr '\n' ' ' <"$ORDER")"
+if grep -q 'explorer.sh: NOT RUN' "$FB_TREE/skip.log"; then
+  pass "fallback: the missing command is named as NOT RUN"
+else
+  fail "fallback: the missing command is not named as NOT RUN"
+fi
+
+fb_script explorer.sh 0
+fb_script coins-check.sh 0
+: >"$ORDER"
+fb_gate "$FB_TREE/pass.log"
+check "fallback: all three passing is PASS" 0 $?
+
+mkdir -p "$FB_TREE/empty"
+OPT_SCRIPTS=$FB_TREE/empty ORDER=$ORDER "$FB_TREE/deploy/deploy" gate >"$FB_TREE/none.log" 2>&1
+check "fallback: no gate.py and no commands is NOT RUN" 4 $?
 
 # install and upgrade are the deposit's code.
 for target in install upgrade; do
