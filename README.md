@@ -88,5 +88,7 @@ Every check in this bundle shares one vocabulary: `0` PASS, `1` FAIL, `2` HARNES
 
 The install and upgrade run, and the connectors' registration on the three nodes, are still
 outstanding. `scripts/recon_check.py` is not in this repository yet, so `recon` reports
-`3 BLOCKED` and `verify` inherits that code. Nothing has been deployed to or executed on any
-node.
+`3 BLOCKED` and `verify` inherits that code; `scripts/explorer_check.py` is missing too, so that
+gate check is skipped. The full list — including the credential-shaped literals in the connector
+configs and docs and the missing `origin_node` — is under "Gaps in the deposit as it stands" in
+`deploy/DEPOSIT.md`. Nothing has been deployed to or executed on any node.

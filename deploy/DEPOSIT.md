@@ -95,7 +95,8 @@ as well.
 
 - [ ] Copy from the working project.
 - [ ] Check: contains the create / user / grant / ingest / refresh / verify commands, and no
-      password literals — commands read their credentials from `deploy/secrets.env`.
+      password literals — commands read their credentials from `deploy/secrets.env`. The copy in
+      this repository fails the second half; see "Gaps in the deposit as it stands".
 
 ### 3. `sql/schema.sql`
 
@@ -127,7 +128,9 @@ files are written per node, and preflight prefers the per-node file when both ex
       `origin_node` field today, so this check fails against them as they stand.
 - [ ] Check: no password in any connector config — the sink/source credentials resolve from
       the `CONNECT_SOURCE_DB_*` / `CONNECT_SINK_DB_*` keys. The committed files still hold
-      `PLACEHOLDER` / `PASSWORD` strings in `database.password` and `connection.password`.
+      `PLACEHOLDER` / `PASSWORD` strings in `database.password` and `connection.password`, and
+      the source connector has no `origin_node`; both are listed under "Gaps in the deposit as
+      it stands".
 
 Count check before moving on: `ls deploy/connectors/*.json | wc -l` prints `3` for the
 single-node triple, or three times the node count when the files are per node. The number is
@@ -307,6 +310,29 @@ git status --short      # exits 0 and prints nothing (deploy/secrets.env is igno
 `make -C deploy recon` remain available and run exactly the same work; the Makefile lives in
 `deploy/`, so the `-C deploy` is what makes them work from the repo root. They exit `0` or `2`
 and print the real code, so check `$?` only when the command was `deploy/deploy`.
+
+## Gaps in the deposit as it stands
+
+These are in the repository today and are deliberately not patched here. This checklist's
+first rule is copy, do not rewrite: each is a change to make in the working project and then
+re-deposit, and each needs content only that project has (node names, the explorer's endpoints,
+the recon queries), so inventing it here would be exactly the thing this document exists to
+prevent. The last column is what it costs today.
+
+| Path | What does not match | Today |
+| --- | --- | --- |
+| `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the explorer check is skipped as `4 NOT RUN` and named in the gate summary; `scripts/gate.py` cannot run its sequence at all, so the gate takes the wrapper's per-check path |
+| `scripts/recon_check.py` | absent (step 7) | `recon` reports `3 BLOCKED` and `verify` inherits `3` |
+| `deploy/connectors/source-mariadb.json:8` | `"database.password": "PLACEHOLDER"` | a credential-shaped literal fails step 5; the value belongs in `deploy/secrets.env` as `CONNECT_SOURCE_DB_PASSWORD` |
+| `deploy/connectors/sink-mutable.json:7`, `sink-ledger.json:7` | `"connection.password": "PASSWORD"` | same, with `CONNECT_SINK_DB_PASSWORD` |
+| `deploy/connectors/source-mariadb.json` | no `origin_node` at all; the `dropOrigin` transform *removes* the field (`RemoveField$SPECIFIED`) instead of dropping other nodes' events | fails step 5's `origin_node` check, and the README's design has `OriginNodePredicate` decide on that field — a source that strips it cannot be checked |
+| `docs/DATABASE-OPTIONS.md:9` | `CREATE USER … IDENTIFIED BY 'strong_password'` | fails step 2's no-password check |
+| `docs/DATABASE-OPTIONS.md:79,100,115` | the connector JSON embedded in the page carries `"PASSWORD"` | a document that embeds the config it says to fill from `deploy/secrets.env` |
+| `docs/runbook.md:35` | `IDENTIFIED BY 'PASSWORD'` | same, in the node-provisioning steps |
+
+None of these is a defect in the skeleton: the gate, preflight and the checklist report them as
+they are, which is why `install` / `upgrade` stop at the gate today and why step 5's own checks
+fail against the committed connector files.
 
 ## Re-running these checks
 
