@@ -7,7 +7,6 @@
     "connection.password": "PASSWORD",
     "insert.mode": "insert",
     "table.whitelist": "ledger_entries",
-    "mode": "insert",
     "transforms": "route,stripPrefix",
     "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
     "transforms.route.regex": "(fiatgodx\\.)?(.+)",
