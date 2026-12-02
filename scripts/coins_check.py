@@ -333,7 +333,7 @@ def main():
     parser.add_argument(
         "--coins-check",
         action="store_true",
-        help="Run the coins check (exit codes per 80-row table design)",
+        help="Run the coins check (see the module docstring for exit codes)",
     )
     parser.add_argument(
         "--max-age",
