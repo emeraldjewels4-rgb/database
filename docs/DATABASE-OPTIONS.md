@@ -125,7 +125,7 @@ curl -X POST -H "Content-Type: application/json" \
     }
   }'
 
-# Create sink connector (JDBC, ledger_entries insert-only + propagated deletes)
+# Create sink connector (JDBC, ledger_entries insert-only; deletes filtered out)
 curl -X POST -H "Content-Type: application/json" \
   http://connect:8083/connectors \
   -d '{
@@ -136,13 +136,10 @@ curl -X POST -H "Content-Type: application/json" \
       "connection.user": "scan",
       "connection.password": "PASSWORD",
       "insert.mode": "insert",
-      "pk.mode": "record_key",
-      "pk.fields": "",
-      "delete.enabled": "true",
       "topics": "fiatgodx.ledger_entries",
       "transforms": "unwrap,route,stripPrefix",
       "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
-      "transforms.unwrap.drop.tombstones": "false",
+      "transforms.unwrap.drop.tombstones": "true",
       "transforms.unwrap.delete.handling.mode": "drop",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
@@ -159,12 +156,19 @@ The sinks select tables through `topics`: the JDBC sink has no `table.whitelist`
 Both sinks run the same three transforms in the same order: `unwrap`, `route`, `stripPrefix`.
 `unwrap` is Debezium's `io.debezium.transforms.ExtractNewRecordState`, and it is what makes the
 sink see a row at all — without it the value is the change-event envelope (`before`, `after`,
-`op`, `source`, and so on) and no column name matches. Two of its options carry this design:
-`delete.handling.mode: drop` discards the delete change event, whose value would otherwise be the
-before-image, and `drop.tombstones: false` keeps the tombstone that follows it, so `delete.enabled`
-has a record to turn into a `DELETE`. At the default `drop.tombstones: true` the tombstone — the
-only record that says "delete" — is removed and deletes stop propagating while inserts keep
-working.
+`op`, `source`, and so on) and no column name matches. `delete.handling.mode: drop` applies to
+both: it discards the delete change event, whose value would otherwise be the before-image.
+
+The two sinks then differ, because the tables differ in kind:
+
+- `sink-mutable.json` keeps the tombstone (`drop.tombstones: false`) and sets `delete.enabled:
+  true`. The tombstone is the only record that says "delete", so it becomes a `DELETE` by primary
+  key and an `accounts`/`settings` removal reaches every node.
+- `sink-ledger.json` drops the tombstone too (`drop.tombstones: true`) and therefore sets neither
+  `delete.enabled` nor `pk.mode`. `ledger_entries` stays insert-only: the ledger sink sees inserts
+  and updates only, never a delete, so an audit row cannot be removed or overwritten by
+  replication. The cost is divergence — a row deleted on its origin stays in the other nodes'
+  ledgers, and reconciliation has to expect that difference instead of treating it as drift.
 
 The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
 record key — which the connector requires for `insert.mode: upsert`, and which

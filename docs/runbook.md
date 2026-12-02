@@ -100,31 +100,34 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `pk.mode: record_key` and an empty `pk.fields` (every field of the record key), which `upsert`
   requires. Both select their topics with `topics`: the JDBC sink has no `table.whitelist` (that
   is a source-side property). Both apply RegexRouter transforms that strip a `fiatgodx.` prefix.
-- Tombstones are on at the source (`tombstones.on.delete: true`) and both sinks set
-  `delete.enabled: true`, so a delete reaches the target database: Debezium emits the delete event
-  (which carries the before-image) and then a tombstone with the same key and a null value, and
-  the sink turns that tombstone into a `DELETE` by primary key. `delete.enabled` requires
-  `pk.mode: record_key`, so `sink-ledger.json` gained `pk.mode`/`pk.fields`; its `insert.mode`
-  stays `insert`. No upsert is needed to dodge a collision on `ledger_entries.id`, because the
-  before-image is never inserted: with `delete.enabled` on, the delete event is applied as a
-  `DELETE` by key. Upsert would be the wrong trade for an audit ledger — a re-delivered value
-  record would silently overwrite an existing row — so re-delivery instead fails as a
-  duplicate-key error that stops the task, and with no DLQ configured that failure is visible
-  rather than silent. `sql/schema.sql` gains an
-  `AFTER DELETE` trigger because a propagated ledger delete would otherwise leave `cached_balance`
-  counting a row that no longer exists.
+- Tombstones are on at the source (`tombstones.on.delete: true`): Debezium emits the delete event
+  (which carries the before-image) and then a tombstone with the same key and a null value. What
+  each sink does with them differs, and that asymmetry is deliberate:
+  - `sink-mutable.json` keeps the tombstone and sets `delete.enabled: true` (with the
+    `pk.mode: record_key`/`pk.fields` that `delete.enabled` requires), so the tombstone becomes a
+    `DELETE` by primary key and an `accounts`/`settings` removal reaches every node.
+  - `sink-ledger.json` stays insert-only on purpose: it drops the tombstone
+    (`drop.tombstones: true`) and sets neither `delete.enabled` nor `pk.mode`, so
+    `ledger_entries` only ever receives inserts and updates. A delete therefore cannot remove or
+    overwrite a ledger row through replication — and equally, a re-delivered value record fails
+    as a duplicate-key error that stops the task (loud, with no DLQ configured) instead of
+    silently overwriting an audit row the way an `upsert` would.
+  - Consequence to expect: a ledger row deleted on its origin **stays** in the other nodes'
+    ledgers. Ledger row counts diverge by design after a delete; reconciliation must not treat
+    that as drift. `sql/schema.sql` keeps its `AFTER DELETE` trigger for the one delete that does
+    happen locally, on the origin node, so `cached_balance` still reverses.
 - Both sinks run `unwrap` first: `io.debezium.transforms.ExtractNewRecordState` with
-  `delete.handling.mode: drop` and `drop.tombstones: false`. Without it a sink receives the
-  change-event envelope (`before`, `after`, `op`, `source`, …) instead of a row, and no column
-  matches. After unwrapping, the three record shapes are:
+  `delete.handling.mode: drop`. Without it a sink receives the change-event envelope (`before`,
+  `after`, `op`, `source`, …) instead of a row, and no column matches. After unwrapping:
   - insert and update (`op: c` / `op: u`) — value is the flat row; the key is untouched
-    (`{"id": …}`), which is what `pk.mode: record_key` reads.
-  - delete (`op: d`) — **not seen by the sink**: `delete.handling.mode: drop` removes the record,
+    (`{"id": …}`), which is what `pk.mode: record_key` reads on the mutable sink.
+  - delete (`op: d`) — **never reaches a sink**: `delete.handling.mode: drop` removes the record,
     so its before-image can never be written back as a row.
-  - tombstone — value `null`, key unchanged; `drop.tombstones: false` keeps it, and the JDBC
-    sink's `delete.enabled` turns it into a `DELETE` by that key. That tombstone is the only
-    delete signal reaching a sink, so restoring the default `drop.tombstones: true` silently
-    stops delete propagation while inserts keep working.
+  - tombstone — value `null`, key unchanged. `sink-mutable.json` keeps it
+    (`drop.tombstones: false`) and `delete.enabled` turns it into a `DELETE` by key;
+    `sink-ledger.json` discards it (`drop.tombstones: true`) and never sets `delete.enabled`.
+    Flipping the mutable sink to the default `drop.tombstones: true` would silently stop
+    `accounts`/`settings` delete propagation while inserts keep working.
   `ExtractNewRecordState` ships in `debezium-core`, already on the worker's classpath for the
   source connector, so the sinks need no extra plugin. `drop.tombstones` and
   `delete.handling.mode` are deprecated from Debezium 2.5 and **removed in 3.2**; on 3.2+ replace

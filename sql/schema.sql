@@ -1,8 +1,8 @@
 -- Schema for multi-node MariaDB/Kafka sync
 
--- ledger_entries: insert-only per-node tracking. The sink deletes on the tombstone
--- with the record key; it never upserts, so a re-delivered insert cannot overwrite
--- a row and a propagated delete cannot leave its before-image behind.
+-- ledger_entries: insert-only per-node tracking. The ledger sink upserts nothing and
+-- applies no deletes -- its unwrap drops both the delete event and the tombstone -- so
+-- a re-delivered insert cannot overwrite a row and no replicated delete can remove one.
 CREATE TABLE ledger_entries (
   id BIGINT NOT NULL AUTO_INCREMENT,
   origin_node ENUM('windows', 'linux', 'x10') NOT NULL,
@@ -39,8 +39,10 @@ SET balance = balance + NEW.amount,
     updated_at = NOW()
 WHERE origin_node = NEW.origin_node;
 
--- Trigger: reverse cached_balance when a propagated delete removes a ledger row.
--- Without this the balance keeps counting a row that no longer exists.
+-- Trigger: reverse cached_balance when a delete removes a ledger row.
+-- Replication never deletes a ledger row (the ledger sink drops deletes and
+-- tombstones), so this fires for a local delete on the row's origin node; without
+-- it that node's balance would keep counting a row it no longer has.
 CREATE TRIGGER balance_after_delete
 AFTER DELETE ON ledger_entries
 FOR EACH ROW
