@@ -103,13 +103,26 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   record (an `upsert` re-creates the row, an `insert` appends it), and with no tombstone Kafka
   log compaction never purges that key, so the last record for a deleted row stays in the
   compacted topic.
+- `pk.mode: record_key` needs a non-null record key, so a captured table without a primary key
+  fails the sink. `accounts` and `settings` have no recorded definition anywhere — this repository
+  has never held one, and neither does `lovewebconnection-cli` — so `sql/schema.sql` deliberately
+  defines neither: a guessed three-column table would be wrong on a fresh node, and
+  `CREATE TABLE IF NOT EXISTS` would silently leave it in place. The requirement stands on its
+  own: each of the two must have a primary key, because the record key is derived from it.
+  `sql/verify-keys.sql` prints every table's primary key and flags tables that have none — run it
+  on a node to settle this, and add the real DDL to `sql/schema.sql` once the answer is known.
+  `apply_consumer.py` suggests what the shape may look like (it names `origin_node` and
+  `created_at` immutable and upserts on the record's first column), but that is a hint about the
+  contract, not a definition.
 - Still open: `pk.mode: record_key` needs a non-null record key, so a captured table with no
   primary key fails the sink — `accounts` and `settings` have no DDL in this repository, so
   their keys are unverified; no DLQ (`errors.tolerance`,
   `errors.deadletterqueue.topic.name`) is configured, so any record-level error still stops the
   task; and none of this has run against a Connect worker.
 - **No DLQ is configured.** `dlq.topic.name` is not a connector setting, and no connector sets
-  `errors.tolerance` or `errors.deadletterqueue.topic.name`.
+  `errors.tolerance` or `errors.deadletterqueue.topic.name` — so any record-level error still
+  stops the task.
+- None of the connector section above has run against a Connect worker.
 - `kafka-connect/OriginNodePredicate.java` is source only, and not wired in: no connector or
   properties file references it (the properties' `drop.origin.node.*` point at `RemoveField`),
   it uses `Map`, `Configured` and `Config` that it never imports, and `pom.xml` names a main

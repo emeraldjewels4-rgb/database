@@ -37,6 +37,7 @@ no runtime state and no database dumps are stored here.
   logrotate.d/recon-wrapper    rotation for /var/log/recon.log
 /sql
   schema.sql                   insert-only ledger_entries + trigger-maintained cached_balance
+  verify-keys.sql              read-only primary-key probe for the captured tables
 /scripts
   apply_consumer.py            sink-side applier (mutable vs insert-only tables)
   recon_check.py               operator-supplied read-only drift report (DEPOSIT step 7)

@@ -57,6 +57,10 @@ CREATE TABLE cached_balance (
   PRIMARY KEY (origin_node)
 ) ENGINE=InnoDB;
 
+-- accounts and settings are not created here: their real columns and keys are
+-- not recorded in this repository and both tables already exist on the nodes.
+-- See sql/verify-keys.sql for the read-only check of their primary keys.
+
 -- Create trigger
 CREATE TRIGGER balance_after_insert
 AFTER INSERT ON ledger_entries

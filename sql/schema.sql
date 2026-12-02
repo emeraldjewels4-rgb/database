@@ -19,6 +19,15 @@ CREATE TABLE cached_balance (
   PRIMARY KEY (origin_node)
 ) ENGINE=InnoDB;
 
+-- accounts and settings: captured by the source and upserted by sink-mutable.json,
+-- but deliberately not defined here. Neither table's columns or key are recorded
+-- anywhere in this repository, both already exist on every node, and a guessed
+-- definition would be wrong on a fresh install while `CREATE TABLE IF NOT
+-- EXISTS` would silently leave it there. What the sink does require is that each
+-- table has a primary key -- `pk.mode: record_key` derives the Kafka record key
+-- from it -- so run sql/verify-keys.sql on a node to see the keys it actually
+-- has, and add the real DDL here once it is known.
+
 -- Trigger: maintain cached_balance on each INSERT to ledger_entries
 CREATE TRIGGER balance_after_insert
 AFTER INSERT ON ledger_entries

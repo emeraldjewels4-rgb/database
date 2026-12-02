@@ -103,7 +103,9 @@ as well.
 
 - [ ] Copy from the working project.
 - [ ] Check: defines the insert-only `ledger_entries` table and the trigger-maintained
-      `cached_balance` (the two objects the README names). No `DROP TABLE`, no data values.
+      `cached_balance` (the two objects the README names). No `DROP TABLE`, no data values, and
+      no definition for `accounts`/`settings` — their keys are unrecorded, so
+      `sql/verify-keys.sql` reports them instead of a guessed schema.
 - [ ] Note whether this file is install-only or also carries the additive upgrade statements;
       `upgrade` runs schema-only, so the upgrade path must be additive.
 
