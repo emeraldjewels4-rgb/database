@@ -3,7 +3,8 @@
 # trusts on this repository, and only ever dispatch the existing workflow.
 #
 # Usage: a trusted commenter writes `/byte-identity` as the first line of a PR
-# comment. The command resolves the PR's current head and dispatches the check.
+# comment. The command dispatches the PR merge ref; the check reports on the
+# PR's head SHA.
 name: Byte-Identity PR Command
 
 on:
@@ -46,7 +47,7 @@ jobs:
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
 
-      - name: Dispatch the check for the current PR head
+      - name: Dispatch the check for the PR merge ref
         if: steps.command.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,23 +56,19 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Read the PR now rather than trusting a stale payload: a later
-          # comment must check the head that is current when the command runs.
+          # Read the PR now to skip closed PRs. The check resolves the merge
+          # ref and head SHA itself, so this command does not duplicate either.
           pr=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
           state=$(jq -r '.state' <<< "$pr")
-          head_sha=$(jq -r '.head.sha' <<< "$pr")
 
           if [ "$state" != "open" ]; then
             echo "PR #$PR_NUMBER is $state; not dispatching."
             exit 0
           fi
 
-          # A dispatch carries the head SHA in ref. The existing workflow's
-          # final step mirrors the conclusion onto that same commit, so the PR
-          # gets a check run without duplicating the comparison here.
           gh workflow run byte-identity-check.yml \
             --repo "$GH_REPO" \
             --ref main \
-            -f "ref=$head_sha"
+            -f "pr=$PR_NUMBER"
 
-          echo "Dispatched byte-identity check for PR #$PR_NUMBER at $head_sha."
+          echo "Dispatched byte-identity check for PR #$PR_NUMBER at its merge ref."
