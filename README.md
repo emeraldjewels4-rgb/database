@@ -99,7 +99,9 @@ code. What it has to do is stated in `deploy/DEPOSIT.md` step 7 — read-only, c
 ledger against the others and reports divergence, takes `RECON_HOST`/`RECON_TOKEN` from the
 config the wrapper exports, and returns only `0` PASS (compared, no drift), `1` FAIL (drift),
 `2` HARNESS ERROR (could not read or compare), `3` BLOCKED, `4` NOT RUN or `64` usage, never
-reporting `0` for "could not read". `scripts/explorer_check.py` is missing too, so that gate check
-is skipped. The full list — including the credential-shaped literals in the connector
+reporting `0` for "could not read". `scripts/explorer_check.py` is missing too, so that gate
+check cannot run: `scripts/gate.py` detects the absent file and exits `2 HARNESS ERROR` naming it,
+rather than letting the step count as `4 NOT RUN` — a `4` ranks below a failure and would let the
+gate pass without the check. The full list — including the credential-shaped literals in the connector
 configs and docs and the missing `origin_node` — is under "Gaps in the deposit as it stands" in
 `deploy/DEPOSIT.md`. Nothing has been deployed to or executed on any node.
