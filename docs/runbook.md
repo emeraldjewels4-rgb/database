@@ -94,10 +94,20 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   space and is not a legal topic name.
 - Sinks: `sink-ledger.json` uses `insert.mode: insert` on `fiatgodx.ledger_entries`;
   `sink-mutable.json` uses `insert.mode: upsert` on `fiatgodx.accounts`/`fiatgodx.settings` with
-  `pk.mode: record_key` and an empty `pk.fields`, so every field of the record key is used as the
-  primary key. Both select their topics with `topics`: the JDBC sink has no `table.whitelist`
-  (that is a source-side property), so the table whitelist an earlier revision set had no effect.
-  Both apply RegexRouter transforms that strip a `fiatgodx.` prefix.
+  `pk.mode: record_key` and an empty `pk.fields` (every field of the record key), which `upsert`
+  requires. Both select their topics with `topics`: the JDBC sink has no `table.whitelist` (that
+  is a source-side property). Both apply RegexRouter transforms that strip a `fiatgodx.` prefix.
+- Tombstones are off at the source (`tombstones.on.delete: false`), so no null-value record can
+  reach a sink and neither sink sets `delete.enabled`. The cost is that deletes do not
+  propagate: the source still emits the delete event, which the sinks write like any other
+  record (an `upsert` re-creates the row, an `insert` appends it), and with no tombstone Kafka
+  log compaction never purges that key, so the last record for a deleted row stays in the
+  compacted topic.
+- Still open: `pk.mode: record_key` needs a non-null record key, so a captured table with no
+  primary key fails the sink — `accounts` and `settings` have no DDL in this repository, so
+  their keys are unverified; no DLQ (`errors.tolerance`,
+  `errors.deadletterqueue.topic.name`) is configured, so any record-level error still stops the
+  task; and none of this has run against a Connect worker.
 - **No DLQ is configured.** `dlq.topic.name` is not a connector setting, and no connector sets
   `errors.tolerance` or `errors.deadletterqueue.topic.name`.
 - `kafka-connect/OriginNodePredicate.java` is source only, and not wired in: no connector or

@@ -84,7 +84,7 @@ curl -X POST -H "Content-Type: application/json" \
       "database.server.id": "10063",
       "database.server.name": "fiatgodx",
       "plugin.name": "mysql",
-      "tombstones.on.delete": "true",
+      "tombstones.on.delete": "false",
       "transforms": "dropOrigin",
       "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
       "transforms.dropOrigin.spec": "origin_node",
@@ -142,8 +142,10 @@ curl -X POST -H "Content-Type: application/json" \
 
 The sinks select tables through `topics`: the JDBC sink has no `table.whitelist` property
 (that is a source-side property), so the topic list is what bounds which tables it writes.
-For the upserting sink, `pk.mode: record_key` with an empty `pk.fields` uses every field of the
-record key, which satisfies the connector's upsert requirement without naming per-table keys.
+The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
+record key — which the connector requires for `insert.mode: upsert`. Neither sink enables
+`delete.enabled`; instead the source sets `tombstones.on.delete: false`, so no null-value
+tombstone ever reaches a sink.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |

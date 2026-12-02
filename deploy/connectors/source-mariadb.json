@@ -10,7 +10,7 @@
     "database.server.id": "10063",
     "database.server.name": "fiatgodx",
     "plugin.name": "mysql",
-    "tombstones.on.delete": "true",
+    "tombstones.on.delete": "false",
     "transforms": "dropOrigin",
     "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
     "transforms.dropOrigin.spec": "origin_node",
