@@ -61,14 +61,15 @@ CREATE TABLE cached_balance (
 -- not recorded in this repository and both tables already exist on the nodes.
 -- See sql/verify-keys.sql for the read-only check of their primary keys.
 
--- Create trigger
+-- Create trigger (upsert: the first entry for an origin creates its row)
 CREATE TRIGGER balance_after_insert
 AFTER INSERT ON ledger_entries
 FOR EACH ROW
-UPDATE cached_balance
-SET balance = balance + NEW.amount,
-    updated_at = NOW()
-WHERE origin_node = NEW.origin_node;
+INSERT INTO cached_balance (origin_node, balance, updated_at)
+VALUES (NEW.origin_node, NEW.amount, NOW())
+ON DUPLICATE KEY UPDATE
+  balance = cached_balance.balance + NEW.amount,
+  updated_at = NOW();
 ```
 
 ## Kafka Connect Commands
