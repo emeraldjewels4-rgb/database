@@ -170,6 +170,10 @@ The two sinks then differ, because the tables differ in kind:
   replication. The cost is divergence — a row deleted on its origin stays in the other nodes'
   ledgers, and reconciliation has to expect that difference instead of treating it as drift.
 
+Compaction is **conditional**: the tombstone is what would let a compacted topic drop the key, but
+no `cleanup.policy` or `delete.retention.ms` is set in this repository, so whether and when such a
+key is purged is decided outside it.
+
 Only the mutable sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
 record key — which the connector requires for `insert.mode: upsert` and which `delete.enabled`
 requires in turn; it also sets `delete.enabled: true`, so its tombstone becomes a `DELETE` by

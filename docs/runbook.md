@@ -117,8 +117,13 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
     silently overwriting an audit row the way an `upsert` would.
   - Consequence to expect: a ledger row deleted on its origin **stays** in the other nodes'
     ledgers. Ledger row counts diverge by design after a delete; reconciliation must not treat
-    that as drift. `sql/schema.sql` keeps its `AFTER DELETE` trigger for the one delete that does
-    happen locally, on the origin node, so `cached_balance` still reverses.
+    that as drift. `sql/schema.sql` has no `AFTER DELETE` trigger: a ledger row records that money
+    moved, so a wrong entry is corrected by inserting a reversal row (`amount = -original_amount`)
+    rather than by deleting the original.
+  - Compaction: the tombstone is what would let a compacted topic drop the key, but whether a
+    captured topic is compacted at all is decided outside this repository — nothing here sets
+    `cleanup.policy` or `delete.retention.ms`. Any purge is therefore **conditional** on that
+    configuration, not something these files guarantee.
 - Both sinks run `unwrap` first: `io.debezium.transforms.ExtractNewRecordState` with
   `delete.handling.mode: drop`. Without it a sink receives the change-event envelope (`before`,
   `after`, `op`, `source`, …) instead of a row, and no column matches. After unwrapping:
