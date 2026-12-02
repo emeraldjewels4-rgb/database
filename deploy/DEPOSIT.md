@@ -103,10 +103,10 @@ as well.
 
 - [ ] Copy from the working project.
 - [ ] Check: defines the insert-only `ledger_entries` table and the trigger-maintained
-      `cached_balance` (the two objects the README names), with an insert trigger and
-      deliberately no delete trigger. No `DROP TABLE`, no data values, and no definition for
-      `accounts`/`settings` — their keys are unrecorded, so `sql/verify-keys.sql` reports them
-      instead of a guessed schema.
+      `cached_balance` (the two objects the README names), with `balance_after_insert` and
+      `ledger_entries_no_delete` — the second refuses a DELETE — and no `balance_after_delete`.
+      No `DROP TABLE`, no data values, and no definition for `accounts`/`settings` — their keys
+      are unrecorded, so `sql/verify-keys.sql` reports them instead of a guessed schema.
 - [ ] Note whether this file is install-only or also carries the additive upgrade statements;
       `upgrade` runs schema-only, so the upgrade path must be additive.
 - [ ] Apply `sql/soft-delete.sql` immediately after it, in both `install` and `upgrade`. That file
@@ -130,9 +130,19 @@ files are written per node, and preflight prefers the per-node file when both ex
 
 - [ ] `deploy/connectors/source-mariadb.json` (or `source-mariadb-<node>.json`) — Debezium source.
 - [ ] `deploy/connectors/sink-mutable.json` (or `sink-<node>-mutable.json`) — JDBC sink, mutable tables.
-- [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only ledger.
+- [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only
+      ledger. It sets no `delete.enabled` and no `pk.mode`, and its unwrap drops delete events, so
+      a delete never reaches a ledger row — and `sql/schema.sql`'s `ledger_entries_no_delete`
+      trigger refuses one at the database as well.
 - [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
       would use (upgrade re-registers under the same names).
+- [ ] Check: both sinks list `unwrap` first in `transforms`, with
+      `transforms.unwrap.type=io.debezium.transforms.ExtractNewRecordState` and
+      `delete.handling.mode=drop`. Without the unwrap a sink receives the change-event envelope,
+      not a row. Then check that neither sink sets `delete.enabled`, that the mutable sink sets
+      `drop.tombstones=true`, and that the source keeps `tombstones.on.delete=false`:
+      `accounts`/`settings` removals travel as a `deleted_at` update from `sql/soft-delete.sql`,
+      and a hard delete is dropped at the sink. The ledger sink also sets no `pk.mode`.
 - [ ] Check: each node's `origin_node` comes from the operator, not from this repository. It is
       the node's name, recorded in `docs/runbook.md` and carried by the source connector at
       registration so `OriginNodePredicate` can decide on it. The committed source has no

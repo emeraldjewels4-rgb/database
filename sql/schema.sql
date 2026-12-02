@@ -42,6 +42,22 @@ ON DUPLICATE KEY UPDATE
   balance = cached_balance.balance + NEW.amount,
   updated_at = NOW();
 
+-- There is deliberately no balance_after_delete. A row here records that money
+-- moved, so a delete must not move the balance. Instead the delete itself is
+-- refused: the guard below rejects it, so the balance can only change through
+-- an insert. A wrong entry is corrected by inserting a reversal row with
+-- amount = -original_amount, which balance_after_insert applies and which every
+-- node converges on through the normal insert path. Erasing the row instead
+-- would leave the balance with no entry accounting for it.
+--
+-- The guard is row-level, so it fires for each row a DELETE would touch and a
+-- DELETE matching nothing still succeeds. SIGNAL needs MariaDB 10.2 or later.
+CREATE TRIGGER ledger_entries_no_delete
+BEFORE DELETE ON ledger_entries
+FOR EACH ROW
+SIGNAL SQLSTATE '45000'
+  SET MESSAGE_TEXT = 'ledger_entries is insert-only: insert a reversal entry instead of deleting a row';
+
 -- Origin node enumeration
 -- Values: 'windows', 'linux', 'x10'
 -- Used by Debezium source to drop events from other nodes
