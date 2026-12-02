@@ -31,6 +31,35 @@ SELECT 1 FROM fiatgodx_scan.ledger_entries LIMIT 1;
 
 -- Verify trigger on cached_balance
 SELECT * FROM fiatgodx_scan.cached_balance;
+
+-- Verify the soft-delete migration reached this node: one row per table that
+-- has the column. A missing row means the migration was not applied here, or
+-- that the table does not exist on this host — it does not mean the column is
+-- optional.
+SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+  FROM information_schema.COLUMNS
+ WHERE TABLE_SCHEMA = 'fiatgodx_scan'
+   AND COLUMN_NAME = 'deleted_at'
+ ORDER BY TABLE_NAME;
+
+-- The index that goes with it
+SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME
+  FROM information_schema.STATISTICS
+ WHERE TABLE_SCHEMA = 'fiatgodx_scan'
+   AND INDEX_NAME IN ('idx_accounts_deleted_at', 'idx_settings_deleted_at');
+
+-- Live versus soft-deleted rows. The first count is what every reader returns;
+-- the second is what the target is deliberately keeping.
+SELECT COUNT(*) AS live FROM fiatgodx_scan.accounts WHERE deleted_at IS NULL;
+SELECT COUNT(*) AS soft_deleted FROM fiatgodx_scan.accounts WHERE deleted_at
+  IS NOT NULL;
+
+-- Before making a unique key reusable: live duplicates make the ALTER fail
+-- with 1062, so they have to be resolved first. `email` stands in for whichever
+-- column carries the key; substitute the real one from sql/verify-keys.sql.
+SELECT email, COUNT(*) AS c FROM fiatgodx_scan.accounts
+ WHERE deleted_at IS NULL
+ GROUP BY email HAVING c > 1;
 ```
 
 ## Per-Node Commands (for each of 3 hosts)
@@ -62,7 +91,7 @@ CREATE TABLE cached_balance (
 -- See sql/verify-keys.sql for the read-only check of their primary keys.
 --
 -- Soft delete for both tables, after sql/schema.sql, on each node:
---   mysql -h HOST -u scan -p fiatgodx_scan < sql/soft-delete.sql
+--   mysql -h HOST -u scan -p fiatgodx_scan < sql/migrate-soft-delete.sql
 -- Adds deleted_at (NULL = live) and an index on it, guarded so it can be
 -- re-run; nothing else about either table is assumed.
 
@@ -161,7 +190,7 @@ that half is conditional: it only applies to a compacted topic, and no `cleanup.
 `delete.retention.ms` is configured in this repository.
 
 Neither connector file changes for a soft delete. `accounts` and `settings` carry `deleted_at`
-(NULL = live), added by `sql/soft-delete.sql`; deleting a row of either is an `UPDATE` of that
+(NULL = live), added by `sql/migrate-soft-delete.sql`; deleting a row of either is an `UPDATE` of that
 column, and an update is an ordinary value record, so the upsert sink above propagates it with
 nothing configured differently. A real DELETE is the case described in the previous paragraph —
 its before-image is written back and the row returns. `ledger_entries` has no `deleted_at`: a
@@ -170,7 +199,7 @@ filter `deleted_at IS NULL` on every node; `deleted_at` must stay out of `IMMUTA
 `scripts/apply_consumer.py`, or the marker is stripped before the apply and never reaches a
 replica. Unique keys are a per-table decision — a plain `UNIQUE` key keeps blocking a
 soft-deleted value, so either revive the row or, where the key must be reusable, add a generated
-live-key column and index that, with the two conditions `sql/soft-delete.sql` sets out.
+live-key column and index that, with the two conditions `sql/migrate-soft-delete.sql` sets out.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |

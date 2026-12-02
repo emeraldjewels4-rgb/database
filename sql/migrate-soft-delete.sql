@@ -7,7 +7,7 @@
 --
 -- Apply on each node after sql/schema.sql:
 --
---   mysql -h HOST -u scan -p fiatgodx_scan < sql/soft-delete.sql
+--   mysql -h HOST -u scan -p fiatgodx_scan < sql/migrate-soft-delete.sql
 --
 -- Both statements are guarded, so this is safe to run repeatedly and safe on
 -- a node where the table does not exist yet. MariaDB reports the repeat cases
@@ -26,6 +26,28 @@
 -- the row returns (see docs/runbook.md). `ledger_entries` gets no such column:
 -- a ledger row records that money moved, and is corrected by a reversal entry
 -- rather than by being hidden.
+--
+-- Verify after applying, on the same host (the statements are in
+-- docs/DATABASE-OPTIONS.md, under "DB Verify"):
+--
+--   SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+--     FROM information_schema.COLUMNS
+--    WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'deleted_at';
+--
+--   SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME
+--     FROM information_schema.STATISTICS
+--    WHERE TABLE_SCHEMA = DATABASE()
+--      AND INDEX_NAME IN ('idx_accounts_deleted_at', 'idx_settings_deleted_at');
+--
+-- Expect one column row per table that exists here, and one index row per
+-- such table. Then a row is live iff `deleted_at IS NULL`:
+--
+--   SELECT COUNT(*) FROM accounts WHERE deleted_at IS NULL;
+--   SELECT COUNT(*) FROM accounts WHERE deleted_at IS NOT NULL;
+--
+-- What this migration does NOT verify, because it cannot: that every reader
+-- filters `deleted_at IS NULL`, and that each unique key behaves the way the
+-- chosen option below intends. Both are decisions made per table.
 
 ALTER TABLE IF EXISTS accounts
   ADD COLUMN IF NOT EXISTS deleted_at DATETIME NULL DEFAULT NULL,
