@@ -181,6 +181,18 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   wrapper maps any other code to `2`. The deploy path reports a missing checker
   as `3`, because there the gap is the deposit, not a broken install.
 - Read-only: no writes, no DDL, no connector restarts.
+- **`accounts` and `settings`** are compared once `sql/soft-delete.sql` is applied: each node's
+  live key set (the primary key of every row where `deleted_at IS NULL`) plus a digest per key
+  over the compared columns. A key live on one node and absent on the other is drift. The key
+  columns come from `sql/verify-keys.sql` on the node — neither table's DDL is recorded here.
+- The `deleted_at IS NULL` filter belongs in **each node's own read**, not in the diff. The row
+  exists on every node and replicates as an ordinary `UPDATE`, so filtering one side turns a
+  soft-deleted row into phantom drift, and filtering only in the comparison hides a delete that
+  reached one node and not the other. `deleted_at` stays out of the digest, deleted keys are not
+  compared, and `COUNT(*)` without the predicate is never a comparison.
+- A node whose read fails with `1054 Unknown column 'deleted_at'` (no `sql/soft-delete.sql`
+  there) is `3 BLOCKED`: it cannot be read as a live reader reads it, and a node that was not
+  read must not reach `0`.
 - How it is launched differs, its input does not: the deploy path runs
   `python3 scripts/recon_check.py`, the wrapper execs the installed file
   directly (`/usr/local/bin/recon_check.py`, which it requires to be executable).
