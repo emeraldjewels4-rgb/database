@@ -126,6 +126,28 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
     captured topic is compacted at all is decided outside this repository — nothing here sets
     `cleanup.policy` or `delete.retention.ms`. Any purge is therefore **conditional** on that
     configuration, not something these files guarantee.
+- **`delete.enabled` is independent of `insert.mode`; it requires only `pk.mode: record_key`.**
+  Confluent's JDBC Sink connector says so twice: the Delete mode section reads "Deletes can be
+  enabled with `delete.enabled=true`, but only when the `pk.mode` is set to `record_key` …
+  Enabling delete mode does not affect the `insert.mode`", and the configuration reference
+  defines `delete.enabled` as "Whether to treat `null` record values as deletes. Requires
+  `pk.mode` to `record_key`." Neither page names an `insert.mode` requirement.
+  - Checked verbatim in the 10.1, 10.7 and current (10.9) docs; the wording is the same in all
+    three, so no version constraint applies to those. Versions older than 10.1 were not
+    examined, so an install that far back is unverified here rather than excluded.
+  - This repository pins no JDBC connector version, so it cannot state a minimum that binds a
+    node: `deploy/connect-distributed.properties` is the placeholder described above, and neither
+    connector JSON names one. The only Confluent pin is `kafka-connect/pom.xml`'s
+    `kafka-schema-registry-client` 7.5.0, which does not select the connector build. The
+    constraint therefore lives on the worker (which plugin ZIP is installed), not in these files.
+  - What this does **not** mean: delete mode turns tombstones into `DELETE`s, so it does not make
+    `insert.mode: insert` absorb a re-delivered *value* record — that still fails as a duplicate
+    key, which is what the ledger sink's dead-letter queue above is for. `upsert` is the mode that
+    makes re-processing idempotent; the docs recommend it for that reason, not for deletes.
+  - So the mutable sink's pairing of `insert.mode: upsert` with `delete.enabled` is a choice for
+    idempotence, not a requirement for delete propagation. The ledger sink could set
+    `delete.enabled: true` with `insert.mode: insert` by these rules, and still should not: it
+    drops tombstones (`drop.tombstones: true`), so there is no delete record left to act on.
 - Both sinks run `unwrap` first: `io.debezium.transforms.ExtractNewRecordState` with
   `delete.handling.mode: drop`. Without it a sink receives the change-event envelope (`before`,
   `after`, `op`, `source`, …) instead of a row, and no column matches. After unwrapping:
