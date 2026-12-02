@@ -12,13 +12,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Manual trigger. Added after pull_request runs stopped being created for
-  # this repository on 2026-12-02 (pushes to branches and PR head updates
-  # produced no run at all, while Actions stayed enabled and the workflow
-  # stayed active). A dispatch reads the workflow file at the selected ref, so
-  # an older PR branch whose copy predates this trigger cannot be selected
-  # directly. The optional ref input lets a run started from main check any
-  # branch, tag or commit SHA instead:
+  # Manual trigger for re-running a commit or checking an arbitrary ref.
+  # pull_request remains the automatic path. On 2026-12-02 runs were reported
+  # as missing, but they had only been queued: runs appeared 1-24 minutes after
+  # their head commits with Actions enabled and the workflow active. A dispatch
+  # reads the workflow file at the selected ref, so an older PR branch whose
+  # copy predates this trigger cannot be selected directly. The optional ref
+  # input lets a run started from main check any branch, tag or commit SHA:
   #   gh workflow run byte-identity-check.yml --ref main -f ref=<pr-head>
   # Leave ref empty to check the ref that was selected in the UI.
   workflow_dispatch:
