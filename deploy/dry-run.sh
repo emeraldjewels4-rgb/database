@@ -9,7 +9,9 @@
 # Covers steps 1, 5, 9, 10 and 15. Step 14's staging guards need a commit and
 # are not replayed; nothing here writes to this checkout. install and upgrade
 # are checked against the pre-deploy gate's own code, since a gate that fails
-# stops them with that code and one that passes leaves them at 4.
+# stops them with that code and one that passes leaves them at 4. recon is
+# checked against its own code too: 3 while scripts/recon_check.py is missing,
+# and verify against the worst of that and its NOT RUN checks.
 #
 # Exit: 0 every check passed,
 #       1 a check failed, 2 the harness could not run, 64 usage.
@@ -140,16 +142,33 @@ for target in install upgrade; do
   deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
   check "step 15: $target (gate $gate_rc)" "$expected_deploy" $?
 done
-for target in verify recon; do
-  deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
-  check "step 15: $target" 4 $?
-done
+# recon: 3 when the checker is not in the tree, otherwise its own code.
+if [ -f scripts/recon_check.py ]; then
+  python3 scripts/recon_check.py >"$WORK/recon-check.log" 2>&1
+  recon_rc=$?
+  case $recon_rc in
+    0|1|2|3|4) ;;
+    *) recon_rc=2 ;;
+  esac
+else
+  recon_rc=3
+fi
+# verify folds recon's code in; every other check is NOT RUN (4).
+case $recon_rc in
+  0|4) expected_verify=4 ;;
+  *) expected_verify=$recon_rc ;;
+esac
+
+deploy/deploy recon NODE="$NODE" >"$WORK/recon.log" 2>&1
+check "step 15: recon" "$recon_rc" $?
+deploy/deploy verify NODE="$NODE" >"$WORK/verify.log" 2>&1
+check "step 15: verify (recon $recon_rc)" "$expected_verify" $?
 
 # ---------------------------------------------------------------- result
 
 if [ "$fails" -eq 0 ]; then
-  printf '\nall checks passed: gate %s, install/upgrade %s, verify/recon 4/4\n' \
-    "$gate_rc" "$expected_deploy"
+  printf '\nall checks passed: gate %s, install/upgrade %s, verify %s, recon %s\n' \
+    "$gate_rc" "$expected_deploy" "$expected_verify" "$recon_rc"
 else
   printf '\n%d check(s) failed\n' "$fails" >&2
   KEEP=1

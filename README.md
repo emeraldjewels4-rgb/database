@@ -88,5 +88,5 @@ Every check in this bundle shares one vocabulary: `0` PASS, `1` FAIL, `2` HARNES
 
 The install and upgrade run, and the connectors' registration on the three nodes, are still
 outstanding. `scripts/recon_check.py` is not in this repository yet, so `recon` reports
-`4 NOT RUN`; every other check reports `4` for the same reason. Nothing has been deployed to
-or executed on any node.
+`3 BLOCKED` and `verify` inherits that code. Nothing has been deployed to or executed on any
+node.

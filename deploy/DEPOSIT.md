@@ -145,7 +145,8 @@ count is wrong.
 This file is not in the repository yet. `scripts/recon-wrapper.sh` runs the checker from
 `/usr/local/bin/recon_check.py` (overridable with `RECON_CHECK`), so on a provisioned machine
 it can be machine-side; `deploy/deploy recon` reads `scripts/recon_check.py`, so until the
-file is deposited here `recon` reports `4 NOT RUN` rather than a pass.
+file is deposited here `recon` reports `3 BLOCKED` rather than a pass — and `verify`, which
+folds recon's code in, reports `3` as well.
 
 - [ ] Copy from the working project.
 - [ ] Check: read-only (no writes, no DDL), and exits with the shared convention
@@ -255,7 +256,7 @@ deploy/deploy gate    NODE=<node>   # pre-deploy gate: worst of selftests, explo
 deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, given a gate that passed or did not run
 deploy/deploy upgrade NODE=<node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
 deploy/deploy verify  NODE=<node>   # 4 NOT RUN   -- placeholders, and recon 0 or 4; see below
-deploy/deploy recon   NODE=<node>   # 4 NOT RUN   -- checker not deposited; 0 clean / 1 drift once it is
+deploy/deploy recon   NODE=<node>   # 3 BLOCKED   -- checker not deposited; 0 clean / 1 drift once it is
 ```
 
 The node goes in as `NODE=<node>`; a bare positional node is a usage error (`64`).
@@ -286,12 +287,11 @@ What each code means here:
 - `1 FAIL` means a step or check ran and failed. No step is implemented yet, so if you see it,
   read the step output before trusting it.
 - `recon` reads the node, not the deposit: it skips preflight, so it never checks whether the
-  files above are present. `4 NOT RUN` means `scripts/recon_check.py` is not in this repository,
-  so no report was read — the same code every other not-yet-deposited step reports. Once that
-  checker is deposited, `0` is a clean report and `1` is drift on the node; `3` is a checker
-  that is present but cannot run (no `python3`). None of the codes answers "is the deposit
-  complete"; that is preflight, and it shows up as `3` from `install`, `upgrade` and `verify`
-  until every file this checklist deposits is in place.
+  files above are present. `3 BLOCKED` means `scripts/recon_check.py` is not in this repository
+  (the message names it) or that `python3` is missing; no report was read either way. Once the
+  checker is deposited, `0` is a clean report and `1` is drift on the node. That `3` is why
+  `verify` reports `3` here rather than `4`: recon's code is folded in, and `3` outranks `4`,
+  so a deposit whose read-only check never ran cannot show the pass condition.
 
 Close with:
 

@@ -488,14 +488,13 @@ cmd_recon() {
   local script=$ROOT_DIR/scripts/recon_check.py rc
 
   printf '== recon node %s ==\n' "$NODE"
-  # The read-only checker is one of the pending-deposit items (see the header),
-  # so a run that does not exist yet is NOT RUN, the same code the install and
-  # upgrade steps report for their placeholders. BLOCKED is kept for a checker
-  # that is present but cannot be run.
+  # A missing checker is BLOCKED, not NOT RUN: "verify" folds recon's code in,
+  # and 3 outranks 4 on the ladder, so a deposit whose read-only check never
+  # ran cannot report the checklist's pass condition.
   if [ ! -f "$script" ]; then
-    note 'recon: NOT RUN -- scripts/recon_check.py is not in this repository, so no drift report was read'
-    printf '== recon: %s ==\n' "$(rc_name "$E_NOTRUN")" >&2
-    return "$E_NOTRUN"
+    blocked 'scripts/recon_check.py missing (pending deposit); nothing was read'
+    printf '== recon: %s ==\n' "$(rc_name "$E_BLOCKED")" >&2
+    return "$E_BLOCKED"
   fi
   if ! command -v python3 >/dev/null 2>&1; then
     blocked 'python3 is missing; cannot run scripts/recon_check.py'
