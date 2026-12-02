@@ -100,12 +100,30 @@ fi
 
 # A credential-shaped value in a connector is a defect; the named placeholders
 # are not. The operator substitutes them from deploy/secrets.env at registration.
-bad_passwords=$(grep -hoE '"(database|connection)\.password": "[^"]*"' deploy/connectors/*.json \
-  | grep -vE '"(PLACEHOLDER|PASSWORD)"' || true)
+# docs/DATABASE-OPTIONS.md embeds the same JSON under "Kafka Connect Commands",
+# so the page is held to the same rule: a value copied there is one edit away
+# from a registration.
+password_values() {
+  grep -hoE '"(database|connection)\.password": "[^"]*"' "$@" \
+    | grep -vE '"(PLACEHOLDER|PASSWORD)"' || true
+}
+
+bad_passwords=$(password_values deploy/connectors/*.json)
 if [ -z "$bad_passwords" ]; then
   pass "step 5: connector password fields hold placeholders, not values"
 else
   fail "step 5: connector password field carries a value: $bad_passwords"
+fi
+
+if [ ! -f docs/DATABASE-OPTIONS.md ]; then
+  fail "step 5: docs/DATABASE-OPTIONS.md is missing, so its embedded connector JSON was not checked"
+else
+  bad_embedded=$(password_values docs/DATABASE-OPTIONS.md)
+  if [ -z "$bad_embedded" ]; then
+    pass "step 5: DATABASE-OPTIONS embedded connector password fields hold placeholders, not values"
+  else
+    fail "step 5: DATABASE-OPTIONS embedded connector password field carries a value: $bad_embedded"
+  fi
 fi
 
 # ---------------------------------------------------------------- step 9

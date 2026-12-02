@@ -368,7 +368,7 @@ be exactly what this document exists to prevent.
 | `deploy/connectors/sink-mutable.json`, `deploy/connectors/sink-ledger.json` | config key `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
 | `deploy/connectors/source-mariadb.json` | no `origin_node`; the `dropOrigin` transform *removes* the field (`RemoveField$SPECIFIED`) instead of dropping other nodes' events | operator, per node, recorded in `docs/runbook.md` | step 5 checks the registration rather than the file; `OriginNodePredicate` cannot act until the transform is reconciled upstream |
 | `docs/DATABASE-OPTIONS.md`, section "DB Create / User / Grant" | `CREATE USER … IDENTIFIED BY 'strong_password'` | operator, from the database user they create | step 2 flags the literal |
-| `docs/DATABASE-OPTIONS.md`, section "Kafka Connect Commands" | the connector JSON embedded in the page carries `"PASSWORD"` | operator | same as the connector files |
+| `docs/DATABASE-OPTIONS.md`, section "Kafka Connect Commands" | the connector JSON embedded in the page carries `"PASSWORD"` | operator | step 5 checks the embedded password fields the same way as the connector files |
 | `docs/runbook.md`, "Node Provisioning" → "MariaDB per node" | `IDENTIFIED BY 'PASSWORD'` | operator | same, in the node-provisioning steps |
 
 None of these is a defect in the skeleton: preflight and the checklist report them as they are,
