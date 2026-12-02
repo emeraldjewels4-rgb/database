@@ -169,6 +169,23 @@ What it must do — the contract, not an implementation:
       insert-only `ledger_entries`, trigger-maintained `cached_balance`): each node's ledger
       entries against the others over the same window, reporting divergence with counts per node
       pair. The window, tables and join keys belong to the working project.
+- [ ] Compare `accounts` and `settings` as well, once `sql/soft-delete.sql` is applied: each
+      node's **live key set** — the primary key of every row where `deleted_at IS NULL` — and a
+      digest per key over the compared columns. A key live on one node and absent on the other is
+      drift. Which columns are the key comes from `sql/verify-keys.sql` on the node, not from a
+      list here: neither table's DDL is recorded in this repository.
+- [ ] Put the `deleted_at IS NULL` filter in **each node's own read**, in the query that snapshots
+      that node — on every node, not only the one `RECON_NODE` names. A soft delete replicates as
+      an ordinary `UPDATE` and the row still exists everywhere, so filtering one side reports it
+      as missing for as long as it stays deleted, while filtering only in the comparison hides a
+      delete that reached one node and not the other. Leave `deleted_at` out of the digest (it is
+      `NULL` on both sides under the filter) and leave deleted keys out of the comparison; at most
+      report them, and never as drift. `COUNT(*)` without the predicate is not a comparison — it
+      counts deliberately hidden rows.
+- [ ] Report `3 BLOCKED` when a node's read fails with `1054 Unknown column 'deleted_at'` — that
+      node never had `sql/soft-delete.sql` applied, so it cannot be read the way a live reader
+      reads it. It is a missing prerequisite, not `1` drift and not `2`: a node that was not read
+      must never reach `0`.
 - [ ] Take its inputs from the environment, with **no positional arguments** on either path.
       `/etc/recon/config` (override: `RECON_CONFIG`) supplies `RECON_HOST` and `RECON_TOKEN` and is
       sourced with `set -a`, so the child inherits them; `deploy/deploy recon NODE=<node>` sources
