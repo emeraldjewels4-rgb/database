@@ -115,8 +115,9 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `get_connection` calls `mysql.connector`, and `main()` is a stub — the Kafka consumer and the
   retry loop exist only as comments, so "retries failed applies" is a design note, not behaviour.
 - `scripts/x10_push.php` — one prepared `INSERT` per record that omits `id`, all inside a single
-  transaction that rolls back on exception. Also not runnable as committed: the file opens
-  `<?php` twice at the top, and `$records` is never assigned.
+  transaction that rolls back on exception. It reads `X10_HOST`, `X10_PORT`, `X10_USER` and
+  `X10_PASSWORD` from the environment and exits `3` (BLOCKED) when one is missing or empty,
+  before it opens a connection. Still not runnable as committed: `$records` is never assigned.
 - The "80-row table" is not a fixture in this repository — no file contains those rows. The
   executed spec is `scripts/test_coins_check.py` (pytest): age-source parsing, the exit codes
   and statuses above, and the floor-to-zero case.

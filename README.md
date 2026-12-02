@@ -60,7 +60,7 @@ no runtime state and no database dumps are stored here.
 - **Debezium source**: strips `origin_node` from every event via `RemoveField$SPECIFIED`; dropping other nodes' events is not implemented, and `OriginNodePredicate` is not referenced anywhere
 - **JDBC sinks**: upsert for mutable tables, insert-only for `ledger_entries`, prefix-stripping `RegexRouter`; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
 - **`apply_consumer.py`**: `INSERT IGNORE` for `ledger_entries`, upsert for `accounts`/`settings`; strips `origin_node` and `created_at`; one commit per record; not runnable as committed (`psycopg2` import vs `mysql.connector`, `main()` is a stub)
-- **`x10_push.php`**: prepared statements, omits `id`, wraps batches in a transaction with rollback on exception; not runnable as committed (duplicate `<?php`, `$records` undefined)
+- **`x10_push.php`**: prepared statements, omits `id`, wraps batches in a transaction with rollback on exception; reads `X10_HOST`/`X10_PORT`/`X10_USER`/`X10_PASSWORD` from the environment and exits `3` (BLOCKED) when one is missing or empty, before it connects; still not runnable as committed (`$records` is never assigned)
 - **Tests**: `scripts/test_coins_check.py` (pytest) covers age-source parsing, the exit codes and statuses above, and the floor-to-zero case; there is no 80-row fixture table in this repository
 - **Runbook**: one-page operator checklist; pointers to the database-options commands; this README has no cPanel section
 
