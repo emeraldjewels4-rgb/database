@@ -6,7 +6,7 @@
 # stands here — no stub files and no invented connector names — plus the four
 # deploy commands from step 15.
 #
-# Covers steps 1, 5, 9, 10 and 15, the gate's /opt/scripts fallback against a
+# Covers steps 1, 2, 5, 9, 10 and 15, the gate's /opt/scripts fallback against a
 # stand-in directory, and its decision table (deploy/test-gate-cases.sh). Step
 # 14's staging guards need a commit and are not replayed; nothing here writes to
 # this checkout. The pre-deploy gate is run as its own target and its code is
@@ -87,6 +87,38 @@ case $out in
 esac
 check "step 1: git status --porcelain prints nothing" "" \
   "$(git status --porcelain -- deploy/secrets.env)"
+
+# ---------------------------------------------------------------- step 2
+
+# The SQL page may carry commands but not a usable credential. The one literal
+# DEPOSIT.md allows is the named placeholder recorded under "Gaps in the
+# deposit as it stands"; any other IDENTIFIED BY value is a password sitting in
+# a tracked file, and fails here rather than on a node.
+sql_page=
+for candidate in docs/DATABASE-OPTIONS.md deploy/DATABASE-OPTIONS.md; do
+  if [ -f "$candidate" ]; then
+    sql_page=$candidate
+    break
+  fi
+done
+
+if [ -z "$sql_page" ]; then
+  fail "step 2: no DATABASE-OPTIONS.md under docs/ or deploy/"
+else
+  literals=$(grep -hoE "IDENTIFIED BY '[^']*'" "$sql_page" \
+    | sed -E "s/^IDENTIFIED BY '(.*)'\$/\1/" | sort -u)
+  if [ -z "$literals" ]; then
+    pass "step 2: $sql_page has no IDENTIFIED BY literal"
+  else
+    display=${literals//$'\n'/ }
+    unexpected=$(printf '%s\n' "$literals" | grep -vxE 'strong_password|PASSWORD' || true)
+    if [ -z "$unexpected" ]; then
+      pass "step 2: $sql_page keeps the named placeholder ($display)"
+    else
+      fail "step 2: $sql_page carries a password literal: ${unexpected//$'\n'/ }"
+    fi
+  fi
+fi
 
 # ---------------------------------------------------------------- step 5
 
