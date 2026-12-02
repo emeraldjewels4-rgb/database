@@ -6,8 +6,8 @@
 # stands here — no stub files and no invented connector names — plus the four
 # deploy commands from step 15.
 #
-# Covers steps 1, 5, 9, 10 and 15, and the gate's /opt/scripts fallback against
-# a stand-in directory. Step 14's staging guards need a commit and are not
+# Covers steps 1, 5, 9, 10 and 15, the gate's /opt/scripts fallback against a
+# stand-in directory, and its decision table (deploy/test-gate-cases.sh). Step 14's staging guards need a commit and are not
 # replayed; nothing here writes to this checkout. The pre-deploy gate
 # is run as its own target: its code is asserted only when nothing on the
 # machine can check (all NOT RUN), because otherwise it reports the machine's
@@ -212,6 +212,11 @@ check "fallback: all three passing is PASS" 0 $?
 mkdir -p "$FB_TREE/empty"
 OPT_SCRIPTS=$FB_TREE/empty ORDER=$ORDER "$FB_TREE/deploy/deploy" gate >"$FB_TREE/none.log" 2>&1
 check "fallback: no gate.py and no commands is NOT RUN" 4 $?
+
+# The gate's decision table (skipped check, the four coins readings) has its own
+# test; run it here so it is exercised with everything else.
+./deploy/test-gate-cases.sh >"$WORK/gate-cases.log" 2>&1
+check "gate decision table (deploy/test-gate-cases.sh)" 0 $?
 
 # install and upgrade are the deposit's code.
 for target in install upgrade; do

@@ -344,12 +344,12 @@ be exactly what this document exists to prevent.
 | --- | --- | --- | --- |
 | `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the working project | the explorer check is skipped as `4 NOT RUN` and named in the gate summary |
 | `scripts/recon_check.py` | absent (step 7) | the working project | `recon` reports `3 BLOCKED` and `verify` inherits `3` |
-| `deploy/connectors/source-mariadb.json:8` | `"database.password": "PLACEHOLDER"` | operator, from `CONNECT_SOURCE_DB_PASSWORD` in `deploy/secrets.env`, at registration | a placeholder, so step 5 accepts it; a real value here would be the defect |
-| `deploy/connectors/sink-mutable.json:7`, `sink-ledger.json:7` | `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
+| `deploy/connectors/source-mariadb.json` | config key `"database.password": "PLACEHOLDER"` | operator, from `CONNECT_SOURCE_DB_PASSWORD` in `deploy/secrets.env`, at registration | a placeholder, so step 5 accepts it; a real value here would be the defect |
+| `deploy/connectors/sink-mutable.json`, `deploy/connectors/sink-ledger.json` | config key `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
 | `deploy/connectors/source-mariadb.json` | no `origin_node`; the `dropOrigin` transform *removes* the field (`RemoveField$SPECIFIED`) instead of dropping other nodes' events | operator, per node, recorded in `docs/runbook.md` | step 5 checks the registration rather than the file; `OriginNodePredicate` cannot act until the transform is reconciled upstream |
-| `docs/DATABASE-OPTIONS.md:9` | `CREATE USER … IDENTIFIED BY 'strong_password'` | operator, from the database user they create | step 2 flags the literal |
-| `docs/DATABASE-OPTIONS.md:79,100,115` | the connector JSON embedded in the page carries `"PASSWORD"` | operator | same as the connector files |
-| `docs/runbook.md:35` | `IDENTIFIED BY 'PASSWORD'` | operator | same, in the node-provisioning steps |
+| `docs/DATABASE-OPTIONS.md`, section "DB Create / User / Grant" | `CREATE USER … IDENTIFIED BY 'strong_password'` | operator, from the database user they create | step 2 flags the literal |
+| `docs/DATABASE-OPTIONS.md`, section "Kafka Connect Commands" | the connector JSON embedded in the page carries `"PASSWORD"` | operator | same as the connector files |
+| `docs/runbook.md`, "Node Provisioning" → "MariaDB per node" | `IDENTIFIED BY 'PASSWORD'` | operator | same, in the node-provisioning steps |
 
 None of these is a defect in the skeleton: preflight and the checklist report them as they are,
 and `install` / `upgrade` no longer depend on the machine's gate, so they are unaffected.
