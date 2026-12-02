@@ -99,7 +99,8 @@ as well.
       this repository carries the placeholder `'strong_password'`, which the operator replaces;
       see "Gaps in the deposit as it stands". `deploy/dry-run.sh` replays this check: it passes
       only while every `IDENTIFIED BY` value is that named placeholder (`strong_password`, or
-      `PASSWORD` as the runbook uses) and fails on any other literal.
+      `PASSWORD` as the runbook uses) and the page still carries the create/user/grant/ingest/
+      refresh/verify commands; a different literal or a missing command fails the replay.
 
 ### 3. `sql/schema.sql`
 

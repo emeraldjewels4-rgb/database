@@ -118,6 +118,42 @@ else
       fail "step 2: $sql_page carries a password literal: ${unexpected//$'\n'/ }"
     fi
   fi
+
+  # The step also requires the command set, not just the credential. The checks
+  # are scoped to the section each command belongs to, so moving a command out
+  # of its section does not count. MariaDB has no materialized views, so the
+  # corrected "DB Ingest / Refresh" section re-reads cached_balance with SELECT;
+  # the refresh check accepts that or a REFRESH statement.
+  section_of() { # heading
+    awk -v heading="## $1" '
+      $0 == heading { inside = 1; next }
+      inside && /^## / { exit }
+      inside { print }
+    ' "$sql_page"
+  }
+
+  required_step_2=(
+    "create (CREATE DATABASE)|DB Create / User / Grant|^CREATE DATABASE[[:space:]]"
+    "user (CREATE USER)|DB Create / User / Grant|^CREATE USER[[:space:]]"
+    "grant (GRANT)|DB Create / User / Grant|^GRANT[[:space:]]"
+    "ingest (a statement in DB Ingest / Refresh)|DB Ingest / Refresh|^[A-Z]+[[:space:]]"
+    "refresh (SELECT/REFRESH in DB Ingest / Refresh)|DB Ingest / Refresh|^(SELECT|REFRESH)[[:space:]]"
+    "verify (SELECT in DB Verify)|DB Verify|^SELECT[[:space:]]"
+  )
+  missing_step_2=()
+  for entry in "${required_step_2[@]}"; do
+    name=${entry%%|*}
+    rest=${entry#*|}
+    heading=${rest%%|*}
+    pattern=${rest#*|}
+    section=$(section_of "$heading")
+    printf '%s\n' "$section" | grep -qE "$pattern" || missing_step_2+=("$name")
+  done
+  if [ ${#missing_step_2[@]} -eq 0 ]; then
+    pass "step 2: $sql_page carries the create/user/grant/ingest/refresh/verify commands"
+  else
+    fail "step 2: $sql_page is missing the command(s): $(printf '%s, ' "${missing_step_2[@]}" | sed 's/, $//')"
+  fi
 fi
 
 # ---------------------------------------------------------------- step 5
