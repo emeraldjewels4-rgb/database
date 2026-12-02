@@ -1,3 +1,10 @@
+# Actions are pinned to the commit each release tag points at, never to the tag.
+# A tag like @v4 is a moving pointer: it can be re-pointed, and it silently
+# changed runtime on us (v4 targets Node 20, which GitHub now warns about and
+# runs on Node 24 anyway). Pinning the commit keeps CI from shifting under the
+# repository; the version each commit corresponds to is named beside it, and
+# updating means changing the SHA and that comment together.
+
 name: Cross-Repo Byte-Identity Check
 
 on:
@@ -10,13 +17,16 @@ jobs:
   check-byte-identity:
     runs-on: ubuntu-latest
     steps:
+      # actions/checkout v5.1.0 — node24, so the Node 20 deprecation warning is
+      # gone. Needs runner 2.327.1 or later, which ubuntu-latest is.
       - name: Checkout this repo (database)
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           path: this-repo
 
+      # Same commit as above: both checkouts must move together.
       - name: Checkout other repo (lovewebconnection-cli)
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: emeraldjewels4-rgb/lovewebconnection-cli
           path: other-repo
