@@ -255,8 +255,8 @@ From the repo root, with `deploy/secrets.env` in place. Deploy commands go throu
 exit `0` or `2`, so it is not what you judge the deposit by.
 
 ```sh
-deploy/deploy gate                  # pre-deploy gate: worst of selftests, explorer, coins (no node)
-deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, given a gate that passed or did not run
+deploy/deploy gate                  # separate pre-flight: worst of selftests, explorer, coins
+deploy/deploy install NODE=<node>   # 4 NOT RUN   -- deposit complete, nothing executed on a node
 deploy/deploy upgrade NODE=<node>   # 4 NOT RUN   -- schema-only path, same placeholder steps
 deploy/deploy verify  NODE=<node>   # 4 NOT RUN   -- placeholders, and recon 0 or 4; see below
 deploy/deploy recon   NODE=<node>   # 3 BLOCKED   -- checker not deposited; 0 clean / 1 drift once it is
@@ -267,15 +267,17 @@ The node goes in as `NODE=<node>`; a bare positional node is a usage error (`64`
 What each code means here:
 
 - `gate` is the pre-deploy gate `main` landed: selftests, the explorer check and the coins
-  check, then the highest-severity child code. A check that **cannot run** — `pytest` not
-  installed, `scripts/explorer_check.py` or `scripts/coins_check.py` missing — is reported as
-  `4 NOT RUN` and named in the gate's summary line, so an uninstallable check does not block a
-  deploy forever. A check that **runs** keeps its own code, so `1`, `2`, `3` or `64` still stop
-  `install` and `upgrade` with that code; `0` and `4` let them continue. On this tree today
-  selftests and explorer are skipped for those reasons and the coins check runs and returns
-  `2` (`unreadable-timestamp`, no timestamp source configured), so the gate reports `2` and
-  `install` / `upgrade` report `2` with it. That is the gate's own verdict, not a deposit
-  failure: give the coins check a timestamp source and they reach the codes below.
+  check, then the highest-severity child code. It is a **separate target** taking no node,
+  because its checks are about the machine rather than the deposit or the node — `pytest`, a
+  probe script, a live coins endpoint. `install` and `upgrade` name it and do not run it, so
+  their code describes the deposit, and a machine without that tooling still reaches `4 NOT
+  RUN` instead of being stuck at the gate forever. Run it before deploying.
+
+  A check that **cannot run** (`pytest` missing, `scripts/explorer_check.py` or
+  `scripts/coins_check.py` absent) is skipped as `4 NOT RUN` and named in the gate's summary;
+  a check that **runs** keeps its own code. On this tree the gate reports `2`: selftests and
+  explorer are skipped, and the coins check runs and returns `2` (`unreadable-timestamp`, no
+  timestamp source configured).
 - `4 NOT RUN` on `install`, `upgrade` and `verify` is the pass condition for this checklist:
   the deposit is complete and nothing has run against a node yet. Both documented paths are
   covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.

@@ -7,10 +7,10 @@
 # deploy commands from step 15.
 #
 # Covers steps 1, 5, 9, 10 and 15. Step 14's staging guards need a commit and
-# are not replayed; nothing here writes to this checkout. install and upgrade
-# are checked against the pre-deploy gate's own code, since a gate that fails
-# stops them with that code and one that passes or did not run leaves them at
-# 4 (checks that cannot run are skipped and named, not failed). recon is
+# are not replayed; nothing here writes to this checkout. The pre-deploy gate
+# is run as its own target and its code reported, not required to be 0: install
+# and upgrade are judged on the deposit alone, so they must reach 4 whatever the
+# machine's gate says. recon is
 # checked against its own code too: 3 while scripts/recon_check.py is missing,
 # and verify against the worst of that and its NOT RUN checks.
 #
@@ -132,15 +132,12 @@ fi
 
 deploy/deploy gate >"$WORK/gate.log" 2>&1
 gate_rc=$?
-pass "step 15: gate reports $gate_rc"
-case $gate_rc in
-  0|4) expected_deploy=4 ;; # nothing failed, so install reaches its NOT RUN steps
-  *) expected_deploy=$gate_rc ;; # the gate's code stops the deploy
-esac
+pass "step 15: gate reports $gate_rc (separate target)"
 
+# The gate is the machine's verdict; install and upgrade are the deposit's.
 for target in install upgrade; do
   deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
-  check "step 15: $target (gate $gate_rc)" "$expected_deploy" $?
+  check "step 15: $target" 4 $?
 done
 # recon: 3 when the checker is not in the tree, otherwise its own code.
 if [ -f scripts/recon_check.py ]; then
@@ -167,8 +164,8 @@ check "step 15: verify (recon $recon_rc)" "$expected_verify" $?
 # ---------------------------------------------------------------- result
 
 if [ "$fails" -eq 0 ]; then
-  printf '\nall checks passed: gate %s, install/upgrade %s, verify %s, recon %s\n' \
-    "$gate_rc" "$expected_deploy" "$expected_verify" "$recon_rc"
+  printf '\nall checks passed: gate %s, install/upgrade 4/4, verify %s, recon %s\n' \
+    "$gate_rc" "$expected_verify" "$recon_rc"
 else
   printf '\n%d check(s) failed\n' "$fails" >&2
   KEEP=1

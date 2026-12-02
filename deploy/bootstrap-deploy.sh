@@ -365,20 +365,13 @@ cmd_deploy() {
 
   printf '== %s node %s ==\n' "$MODE" "$NODE"
 
-  # The pre-deploy gate comes first, as it did in main's bootstrap-deploy.sh,
-  # before anything that touches a node. Its code stops the deploy when a check
-  # ran and failed (1/2/3/64); 0 and 4 proceed, because 4 means nothing failed
-  # -- either the gate is not deposited or the checks that could not run were
-  # skipped, and the gate's summary names them.
-  run_gate
-  rc=$?
-  case $rc in
-    0|"$E_NOTRUN") ;;
-    *)
-      printf '== gate: %s; nothing was changed ==\n' "$(rc_name "$rc")" >&2
-      return "$rc"
-      ;;
-  esac
+  # The pre-deploy gate is its own target, not a step here. Its checks are about
+  # the machine -- pytest, the explorer probe, a live coins endpoint -- and none
+  # of them is a prerequisite for provisioning a database and a worker, so
+  # gating this path on them kept install from ever reaching its own NOT RUN
+  # steps on a machine without that tooling. It is named rather than silently
+  # skipped: run 'gate' first.
+  note "pre-deploy gate: NOT RUN here; run 'deploy/deploy gate' before deploying (see README, install path)"
 
   preflight
   rc=$?

@@ -67,10 +67,12 @@ no runtime state and no database dumps are stored here.
 All three paths are the same entry point, so a node is never brought up by a different
 procedure than the one used to patch it:
 
-- **install**: fresh node, empty data directory, `deploy/bootstrap-deploy.sh` runs the
-  pre-deploy gate (`scripts/gate.py`: selftests, explorer, coins, worst severity wins) and
-  stops with the gate's code if it fails, then provisions the database, the Connect worker
-  and the connectors, then runs `make verify`.
+- **install**: fresh node, empty data directory. Run the pre-deploy gate first —
+  `deploy/deploy gate`, no node: selftests, explorer, coins, worst severity wins, skipped
+  checks named — then `deploy/bootstrap-deploy.sh` provisions the database, the Connect
+  worker and the connectors and runs `make verify`. The gate is a separate target because its
+  checks are about the machine (`pytest`, a probe script, a live coins endpoint), not
+  prerequisites for provisioning a node; `install` names it and does not run it.
 - **upgrade**: existing node, same command with schema-only mode; additive migrations only,
   no table drops, connectors re-registered with the same names.
 - **update**: connector config or script change only; `make upgrade` re-applies config and
