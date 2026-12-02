@@ -114,11 +114,8 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `apply_consumer.py` suggests what the shape may look like (it names `origin_node` and
   `created_at` immutable and upserts on the record's first column), but that is a hint about the
   contract, not a definition.
-- Still open: `pk.mode: record_key` needs a non-null record key, so a captured table with no
-  primary key fails the sink — `accounts` and `settings` have no DDL in this repository, so
-  their keys are unverified; no DLQ (`errors.tolerance`,
-  `errors.deadletterqueue.topic.name`) is configured, so any record-level error still stops the
-  task; and none of this has run against a Connect worker.
+- Still open, each stated once in the bullet that covers it: the `accounts`/`settings` primary
+  keys (probe above), the absent DLQ, and the Connect worker none of this has run against.
 - **No DLQ is configured.** `dlq.topic.name` is not a connector setting, and no connector sets
   `errors.tolerance` or `errors.deadletterqueue.topic.name` — so any record-level error still
   stops the task.
