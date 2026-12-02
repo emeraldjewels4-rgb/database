@@ -8,6 +8,7 @@
     "insert.mode": "upsert",
     "pk.mode": "record_key",
     "pk.fields": "",
+    "delete.enabled": "true",
     "topics": "fiatgodx.accounts,fiatgodx.settings",
     "transforms": "route,stripPrefix",
     "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",

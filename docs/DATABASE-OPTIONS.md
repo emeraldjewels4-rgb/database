@@ -88,7 +88,7 @@ curl -X POST -H "Content-Type: application/json" \
       "database.server.id": "10063",
       "database.server.name": "fiatgodx",
       "plugin.name": "mysql",
-      "tombstones.on.delete": "false",
+      "tombstones.on.delete": "true",
       "transforms": "dropOrigin",
       "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
       "transforms.dropOrigin.spec": "origin_node",
@@ -110,6 +110,7 @@ curl -X POST -H "Content-Type: application/json" \
       "insert.mode": "upsert",
       "pk.mode": "record_key",
       "pk.fields": "",
+      "delete.enabled": "true",
       "topics": "fiatgodx.accounts,fiatgodx.settings",
       "transforms": "route,stripPrefix",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
@@ -121,7 +122,7 @@ curl -X POST -H "Content-Type: application/json" \
     }
   }'
 
-# Create sink connector (JDBC, ledger_entries insert-only)
+# Create sink connector (JDBC, ledger_entries insert-only + propagated deletes)
 curl -X POST -H "Content-Type: application/json" \
   http://connect:8083/connectors \
   -d '{
@@ -132,6 +133,9 @@ curl -X POST -H "Content-Type: application/json" \
       "connection.user": "scan",
       "connection.password": "PASSWORD",
       "insert.mode": "insert",
+      "pk.mode": "record_key",
+      "pk.fields": "",
+      "delete.enabled": "true",
       "topics": "fiatgodx.ledger_entries",
       "transforms": "route,stripPrefix",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
@@ -147,13 +151,13 @@ curl -X POST -H "Content-Type: application/json" \
 The sinks select tables through `topics`: the JDBC sink has no `table.whitelist` property
 (that is a source-side property), so the topic list is what bounds which tables it writes.
 The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
-record key — which the connector requires for `insert.mode: upsert`. Neither sink enables
-`delete.enabled`; instead the source sets `tombstones.on.delete: false`, so no null-value
-tombstone ever reaches a sink. A delete is therefore not applied at the target: the delete event
-still carries the row's before-image, which the sinks write back — the upsert sink re-creates the
-deleted row and the insert sink appends a duplicate of it. Compaction does not rescue this, but
-that half is conditional: it only applies to a compacted topic, and no `cleanup.policy` or
-`delete.retention.ms` is configured in this repository.
+record key — which the connector requires for `insert.mode: upsert`, and which
+`delete.enabled` requires in turn. Both sinks set `delete.enabled: true`, so a tombstone becomes a
+`DELETE` by primary key; the source keeps `tombstones.on.delete: true` to emit them. The ledger
+sink keeps `insert.mode: insert`: a propagated delete is applied as a `DELETE`, never as an
+insert of the before-image, so no collision on `ledger_entries.id` arises and an audit row can
+never be overwritten by a re-delivered insert. `sql/schema.sql` carries an `AFTER DELETE` trigger
+so `cached_balance` reverses the amount of a ledger row a propagated delete removes.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |

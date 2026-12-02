@@ -75,10 +75,13 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `REPLICATION SLAVE, REPLICATION CLIENT ON *.*`. The replication pair is what Debezium's binlog
   reader needs; a host granted only the first line leaves the source connector unable to read.
 - `ledger_entries` is insert-only by convention: `BIGINT AUTO_INCREMENT` primary key,
-  `origin_node ENUM('windows','linux','x10')`, indexes on origin and timestamp.
-- `cached_balance` holds one row per `origin_node`, maintained by trigger
-  `balance_after_insert` (`balance + NEW.amount`). The trigger only updates a row that already
-  exists, and nothing in this repository seeds those rows — the table starts empty.
+  `origin_node ENUM('windows','linux','x10')`, indexes on origin and timestamp. The sink only
+  inserts and deletes, never updates: a row appears on insert or on a replicated insert, and
+  disappears only when a source delete is propagated.
+- `cached_balance` holds one row per `origin_node`, maintained by triggers
+  `balance_after_insert` (`balance + NEW.amount`) and `balance_after_delete`
+  (`balance - OLD.amount`). The triggers only update a row that already exists, and nothing in
+  this repository seeds those rows — the table starts empty.
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
   `AUTO_INCREMENT`, and no `auto_increment_offset`/`increment` is set anywhere. Two nodes can
   mint the same `id`.
@@ -97,17 +100,21 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `pk.mode: record_key` and an empty `pk.fields` (every field of the record key), which `upsert`
   requires. Both select their topics with `topics`: the JDBC sink has no `table.whitelist` (that
   is a source-side property). Both apply RegexRouter transforms that strip a `fiatgodx.` prefix.
-- Tombstones are off at the source (`tombstones.on.delete: false`) and neither sink sets
-  `delete.enabled`, so no tombstone ever reaches a sink. A delete therefore has no effect on the
-  target, and not merely because nothing deletes: Debezium still emits the delete event, and that
-  event carries the deleted row's **before-image**, so each sink writes it like any other record.
-  `sink-mutable.json` (`upsert`) re-creates the row that was just deleted on the source, and
-  `sink-ledger.json` (`insert`) appends a second copy of it. The target keeps rows the source no
-  longer has — a delete makes the two sides differ rather than converge. Compaction would not
-  help either: with no tombstone, the before-image is the last record for that key, so a
-  compacted topic would retain it. That last point is **conditional** — nothing in this
-  repository sets `cleanup.policy` or `delete.retention.ms`, so whether a captured topic is
-  compacted at all is decided outside it.
+- Tombstones are on at the source (`tombstones.on.delete: true`) and both sinks set
+  `delete.enabled: true`, so a delete reaches the target database: Debezium emits the delete event
+  (which carries the before-image) and then a tombstone with the same key and a null value, and
+  the sink turns that tombstone into a `DELETE` by primary key. `delete.enabled` requires
+  `pk.mode: record_key`, so `sink-ledger.json` gained `pk.mode`/`pk.fields`; its `insert.mode`
+  stays `insert`. No upsert is needed to dodge a collision on `ledger_entries.id`, because the
+  before-image is never inserted: with `delete.enabled` on, the delete event is applied as a
+  `DELETE` by key. Upsert would be the wrong trade for an audit ledger — a re-delivered value
+  record would silently overwrite an existing row — so re-delivery instead fails as a
+  duplicate-key error that stops the task, and with no DLQ configured that failure is visible
+  rather than silent. `sql/schema.sql` gains an
+  `AFTER DELETE` trigger because a propagated ledger delete would otherwise leave `cached_balance`
+  counting a row that no longer exists. Still unhandled: no connector applies an unwrap SMT, so
+  the value a sink sees is the Debezium envelope rather than the row — that predates this change
+  and nothing here has run against a Connect worker.
 - `pk.mode: record_key` needs a non-null record key, so a captured table without a primary key
   fails the sink. `accounts` and `settings` have no recorded definition anywhere — this repository
   has never held one, and neither does `lovewebconnection-cli` — so `sql/schema.sql` deliberately
