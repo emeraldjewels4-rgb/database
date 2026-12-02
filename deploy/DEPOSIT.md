@@ -167,10 +167,13 @@ What it must do — the contract, not an implementation:
       insert-only `ledger_entries`, trigger-maintained `cached_balance`): each node's ledger
       entries against the others over the same window, reporting divergence with counts per node
       pair. The window, tables and join keys belong to the working project.
-- [ ] Take connection details from the environment the wrapper already exports: `/etc/recon/config`
-      supplies `RECON_HOST` and `RECON_TOKEN` and is sourced with `set -a`, so the child inherits
-      them. Record any further arguments in `docs/runbook.md`; `deploy/deploy recon NODE=<node>`
-      passes none today.
+- [ ] Take its inputs from the environment, with **no positional arguments** on either path.
+      `/etc/recon/config` (override: `RECON_CONFIG`) supplies `RECON_HOST` and `RECON_TOKEN` and is
+      sourced with `set -a`, so the child inherits them; `deploy/deploy recon NODE=<node>` sources
+      the same file and exports them the same way, and additionally sets `RECON_NODE` to the node
+      being verified, which the checker must treat as optional because cron has no node concept.
+      Missing config, unreadable config, or either variable empty is `2` on both paths.
+      `docs/runbook.md`, "Recon Checker", records the full contract.
 - [ ] Exit with the shared convention, one code only: `0` PASS — read and compared, no drift;
       `1` FAIL — drift found; `2` HARNESS ERROR — could not read or compare; `3` BLOCKED — a
       prerequisite is missing (config, credential, endpoint); `4` NOT RUN — nothing to read yet;

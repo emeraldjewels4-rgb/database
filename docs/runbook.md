@@ -49,12 +49,43 @@ One-page operator checklist for pre-deploy gate, node provisioning, and reconcil
 - `x10_push.php`: prepared statements, omits `id`, checks errors, wraps batches in transactions
 - Test table: 80 rows (1–80); rows 7, 56 corrected; 16–27 = `1`; 33–40 = `3`; harness-error, not-run, invalid-usage rows added
 
-### Cron & Logrotate
-- `scripts/cron/recon-wrapper.sh` — run recon job hourly
-- `scripts/logrotate/recon` — rotate `/var/log/recon.log`, keep 7 days
+### Recon Checker (`scripts/recon_check.py`, operator-supplied)
 
-### Recon Job Scheduling
-- Cron entry: `0 * * * * root /opt/scripts/recon_check.py >> /var/log/recon.log 2>&1`
+- Not in this repository: until it is supplied, `recon` and `verify` report
+  `3 BLOCKED`. The contract is in `deploy/DEPOSIT.md` step 7.
+- **Neither caller passes positional arguments.** Node and connection details
+  reach the checker through the environment, so the two paths give it the same
+  inputs:
+  - `RECON_HOST`, `RECON_TOKEN` — required. `/etc/recon/config` supplies them
+    (override the path with `RECON_CONFIG`); it is sourced with `set -a`, so both
+    are exported to the checker. The hourly wrapper does that, and
+    `deploy/deploy recon NODE=<node>` sources the same file and exports them the
+    same way. Missing file, unreadable file, or either variable empty: exit `2`
+    on both paths, because the check cannot reach a node and must not report
+    PASS.
+  - `RECON_NODE` — optional. `deploy/deploy recon NODE=<node>` sets it to the
+    node being verified; the cron path has no node concept (one machine is one
+    node), so the checker must not require it.
+- Exit codes, one at a time: `0` PASS — read and compared, no drift; `1` FAIL —
+  drift found; `2` HARNESS ERROR — could not read or compare; `3` BLOCKED — a
+  prerequisite is missing; `4` NOT RUN — nothing to read yet; `64` usage. The
+  wrapper maps any other code to `2`. The deploy path reports a missing checker
+  as `3`, because there the gap is the deposit, not a broken install.
+- Read-only: no writes, no DDL, no connector restarts.
+- How it is launched differs, its input does not: the deploy path runs
+  `python3 scripts/recon_check.py`, the wrapper execs the installed file
+  directly (`/usr/local/bin/recon_check.py`, which it requires to be executable).
+  A `#!/usr/bin/env python3` shebang satisfies both, and neither passes
+  arguments.
+
+### Cron & Logrotate
+- `deploy/cron.d/recon-wrapper` — install to `/etc/cron.d/recon-wrapper`
+  (`chmod 0644`); hourly as root, runs `/usr/local/bin/recon-wrapper.sh` with no
+  arguments and discards cron output. The wrapper logs `BEGIN`/`END rc=` to
+  `/var/log/recon.log` and passes the checker's code through.
+- `deploy/logrotate.d/recon-wrapper` — install to
+  `/etc/logrotate.d/recon-wrapper`; daily rotation of `/var/log/recon.log`, 7
+  kept, compressed, recreated `0640 root adm`.
 
 ## Web9999
 - `/api/web9999/coins` endpoint returns coin state

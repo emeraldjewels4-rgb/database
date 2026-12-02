@@ -492,6 +492,7 @@ cmd_verify() {
 
 cmd_recon() {
   local script=$ROOT_DIR/scripts/recon_check.py rc
+  local config=${RECON_CONFIG:-/etc/recon/config}
 
   printf '== recon node %s ==\n' "$NODE"
   # A missing checker is BLOCKED, not NOT RUN: "verify" folds recon's code in,
@@ -507,9 +508,34 @@ cmd_recon() {
     printf '== recon: %s ==\n' "$(rc_name "$E_BLOCKED")" >&2
     return "$E_BLOCKED"
   fi
-  # Argument wiring (node name, connection details) lands with the script; the
-  # report is read-only and must use the same exit-code convention.
-  python3 "$script"
+  # The checker takes no arguments on either path. Connection details arrive in
+  # the environment, exactly as scripts/recon-wrapper.sh provides them: the same
+  # config file, sourced with `set -a`, so RECON_HOST and RECON_TOKEN are
+  # exported to the child. The wrapper's cron path adds nothing else; this path
+  # adds RECON_NODE so the report can name the node being verified, and the
+  # checker must treat that as optional. docs/runbook.md records the contract.
+  if [ ! -f "$config" ]; then
+    note "recon: config not found: $config (RECON_CONFIG overrides); the wrapper exits 2 in this case too"
+    printf '== recon: %s ==\n' "$(rc_name "$E_HARNESS")" >&2
+    return "$E_HARNESS"
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  if ! . "$config"; then
+    set +a
+    note "recon: cannot source $config; the wrapper exits 2 in this case too"
+    printf '== recon: %s ==\n' "$(rc_name "$E_HARNESS")" >&2
+    return "$E_HARNESS"
+  fi
+  set +a
+  if [ -z "${RECON_HOST:-}" ] || [ -z "${RECON_TOKEN:-}" ]; then
+    note "recon: RECON_HOST/RECON_TOKEN are not set in $config; the wrapper exits 2 in this case too"
+    printf '== recon: %s ==\n' "$(rc_name "$E_HARNESS")" >&2
+    return "$E_HARNESS"
+  fi
+
+  note "recon: running scripts/recon_check.py with no arguments (RECON_* from $config)"
+  RECON_NODE=$NODE python3 "$script"
   rc=$(norm "$?")
   printf '== recon: %s ==\n' "$(rc_name "$rc")" >&2
   return "$rc"
