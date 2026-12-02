@@ -112,9 +112,24 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   duplicate-key error that stops the task, and with no DLQ configured that failure is visible
   rather than silent. `sql/schema.sql` gains an
   `AFTER DELETE` trigger because a propagated ledger delete would otherwise leave `cached_balance`
-  counting a row that no longer exists. Still unhandled: no connector applies an unwrap SMT, so
-  the value a sink sees is the Debezium envelope rather than the row — that predates this change
-  and nothing here has run against a Connect worker.
+  counting a row that no longer exists.
+- Both sinks run `unwrap` first: `io.debezium.transforms.ExtractNewRecordState` with
+  `delete.handling.mode: drop` and `drop.tombstones: false`. Without it a sink receives the
+  change-event envelope (`before`, `after`, `op`, `source`, …) instead of a row, and no column
+  matches. After unwrapping, the three record shapes are:
+  - insert and update (`op: c` / `op: u`) — value is the flat row; the key is untouched
+    (`{"id": …}`), which is what `pk.mode: record_key` reads.
+  - delete (`op: d`) — **not seen by the sink**: `delete.handling.mode: drop` removes the record,
+    so its before-image can never be written back as a row.
+  - tombstone — value `null`, key unchanged; `drop.tombstones: false` keeps it, and the JDBC
+    sink's `delete.enabled` turns it into a `DELETE` by that key. That tombstone is the only
+    delete signal reaching a sink, so restoring the default `drop.tombstones: true` silently
+    stops delete propagation while inserts keep working.
+  `ExtractNewRecordState` ships in `debezium-core`, already on the worker's classpath for the
+  source connector, so the sinks need no extra plugin. `drop.tombstones` and
+  `delete.handling.mode` are deprecated from Debezium 2.5 and **removed in 3.2**; on 3.2+ replace
+  both with `delete.tombstone.handling.mode: tombstone`, which is the same behaviour in one
+  property. None of this has run against a Connect worker.
 - `pk.mode: record_key` needs a non-null record key, so a captured table without a primary key
   fails the sink. `accounts` and `settings` have no recorded definition anywhere — this repository
   has never held one, and neither does `lovewebconnection-cli` — so `sql/schema.sql` deliberately

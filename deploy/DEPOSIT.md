@@ -128,6 +128,10 @@ files are written per node, and preflight prefers the per-node file when both ex
       ledger + `delete.enabled` (a tombstone deletes by primary key).
 - [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
       would use (upgrade re-registers under the same names).
+- [ ] Check: both sinks list `unwrap` first in `transforms`, with
+      `transforms.unwrap.type=io.debezium.transforms.ExtractNewRecordState` and
+      `drop.tombstones=false`. Without the unwrap a sink receives the change-event envelope, not a
+      row; at the default `drop.tombstones=true` no delete ever reaches it.
 - [ ] Check: each node's `origin_node` comes from the operator, not from this repository. It is
       the node's name, recorded in `docs/runbook.md` and carried by the source connector at
       registration so `OriginNodePredicate` can decide on it. The committed source has no

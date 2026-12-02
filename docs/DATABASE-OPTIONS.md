@@ -112,7 +112,10 @@ curl -X POST -H "Content-Type: application/json" \
       "pk.fields": "",
       "delete.enabled": "true",
       "topics": "fiatgodx.accounts,fiatgodx.settings",
-      "transforms": "route,stripPrefix",
+      "transforms": "unwrap,route,stripPrefix",
+      "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+      "transforms.unwrap.drop.tombstones": "false",
+      "transforms.unwrap.delete.handling.mode": "drop",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
       "transforms.route.replacement": "$2",
@@ -137,7 +140,10 @@ curl -X POST -H "Content-Type: application/json" \
       "pk.fields": "",
       "delete.enabled": "true",
       "topics": "fiatgodx.ledger_entries",
-      "transforms": "route,stripPrefix",
+      "transforms": "unwrap,route,stripPrefix",
+      "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+      "transforms.unwrap.drop.tombstones": "false",
+      "transforms.unwrap.delete.handling.mode": "drop",
       "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
       "transforms.route.regex": "(fiatgodx\\.)?(.+)",
       "transforms.route.replacement": "$2",
@@ -150,6 +156,16 @@ curl -X POST -H "Content-Type: application/json" \
 
 The sinks select tables through `topics`: the JDBC sink has no `table.whitelist` property
 (that is a source-side property), so the topic list is what bounds which tables it writes.
+Both sinks run the same three transforms in the same order: `unwrap`, `route`, `stripPrefix`.
+`unwrap` is Debezium's `io.debezium.transforms.ExtractNewRecordState`, and it is what makes the
+sink see a row at all — without it the value is the change-event envelope (`before`, `after`,
+`op`, `source`, and so on) and no column name matches. Two of its options carry this design:
+`delete.handling.mode: drop` discards the delete change event, whose value would otherwise be the
+before-image, and `drop.tombstones: false` keeps the tombstone that follows it, so `delete.enabled`
+has a record to turn into a `DELETE`. At the default `drop.tombstones: true` the tombstone — the
+only record that says "delete" — is removed and deletes stop propagating while inserts keep
+working.
+
 The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
 record key — which the connector requires for `insert.mode: upsert`, and which
 `delete.enabled` requires in turn. Both sinks set `delete.enabled: true`, so a tombstone becomes a
