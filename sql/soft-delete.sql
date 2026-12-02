@@ -43,10 +43,20 @@ ALTER TABLE IF EXISTS settings
 -- adding it there would discard the marker and the column would never be set on
 -- the replica.
 --
--- `ledger_entries` gets no such column: a ledger row records that money moved
--- and is corrected by a reversal entry, not by being hidden.
+-- `ledger_entries` gets no such column: a ledger row records that money moved,
+-- is corrected by a reversal entry rather than by being hidden, and
+-- sql/schema.sql's `ledger_entries_no_delete` trigger rejects a DELETE outright.
 
--- Verify after applying, on the same host:
+-- Reading the tables once the column exists:
+--
+--   SELECT ... FROM accounts WHERE deleted_at IS NULL;
+--
+-- Filtering everywhere is what makes the nodes agree: the row itself replicated
+-- as data, so a reader that applies the filter sees the same set on every node,
+-- while a reader that does not keeps counting a row the others have hidden.
+
+-- Verify after applying, on the same host (the same two queries are in
+-- docs/DATABASE-OPTIONS.md, under "DB Verify"):
 --
 --   SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
 --     FROM information_schema.COLUMNS
@@ -137,6 +147,10 @@ ALTER TABLE IF EXISTS settings
 -- 'PRIMARY'. Moving that key to a surrogate `id` changes the Kafka record key,
 -- because the mutable sink reads `pk.mode: record_key`, so use the revive path
 -- above unless the key change is worth re-snapshotting every node.
+--
+-- What this migration does not verify, because it cannot: that every reader
+-- filters `deleted_at IS NULL`, and that each unique key behaves the way the
+-- chosen option above intends. Both are decisions made per table.
 --
 -- Rolling back: `ALTER TABLE ... DROP COLUMN deleted_at` restores the old
 -- behaviour, but only after writers stop soft-deleting -- a soft-deleted row has
