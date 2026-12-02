@@ -230,19 +230,22 @@ def coins_check(
 
     Returns (exit_code, result_dict).
     """
+    # --- Validate max_age first: fmt_duration below compares it to an int -----
+    if not isinstance(max_age, (int, float)) or max_age < 0:
+        result = {
+            "max_age_seconds": max_age,
+            "status": "invalid-usage",
+            "exit_code": EXIT_USAGE,
+            "error": "max_age must be a non-negative integer",
+        }
+        if json_output:
+            print(json.dumps(result, indent=2))
+        return EXIT_USAGE, result
+
     result = {
         "max_age_seconds": max_age,
         "max_age_formatted": fmt_duration(max_age),
     }
-
-    # --- Validate max_age ----------------------------------------------------
-    if not isinstance(max_age, (int, float)) or max_age < 0:
-        result["status"] = "invalid-usage"
-        result["exit_code"] = EXIT_USAGE
-        result["error"] = "max_age must be a non-negative integer"
-        if json_output:
-            print(json.dumps(result, indent=2))
-        return EXIT_USAGE, result
 
     # --- Blocked check (before freshness) ------------------------------------
     if (
