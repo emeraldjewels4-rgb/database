@@ -306,6 +306,7 @@ preflight() {
   # README's layout and under docs/ in the working project; both are accepted.
   for file in \
     sql/schema.sql \
+    sql/soft-delete.sql \
     deploy/connect-distributed.properties
   do
     if [ ! -f "$ROOT_DIR/$file" ]; then
@@ -341,10 +342,14 @@ step_database() {
   # PLACEHOLDER. Intended: apply sql/schema.sql with the MYSQL_* credentials
   # from deploy/secrets.env. install creates an empty data directory's objects;
   # upgrade takes the schema-only path (additive migrations only, no drops).
+  # sql/soft-delete.sql follows schema.sql in both modes: its statements are
+  # guarded (IF EXISTS / IF NOT EXISTS) and additive, so upgrade takes it too,
+  # and a node that was already migrated applies it as a no-op.
   # The create/user/grant/ingest/refresh/verify command set lives in
   # docs/DATABASE-OPTIONS.md (deploy/DATABASE-OPTIONS.md is accepted too).
   note "$PLACEHOLDER"
   note "  database: sql/schema.sql over MYSQL_HOST/MYSQL_PORT (mode: $MODE)"
+  note "  then: sql/soft-delete.sql (adds deleted_at + index to accounts/settings)"
   return "$E_NOTRUN"
 }
 

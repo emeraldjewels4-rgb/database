@@ -108,6 +108,12 @@ as well.
       `sql/verify-keys.sql` reports them instead of a guessed schema.
 - [ ] Note whether this file is install-only or also carries the additive upgrade statements;
       `upgrade` runs schema-only, so the upgrade path must be additive.
+- [ ] Apply `sql/soft-delete.sql` immediately after it, in both `install` and `upgrade`. That file
+      is **not** part of the deposit — it is written in this repository — and it adds only
+      `deleted_at` plus one index to each of `accounts` and `settings`. Its statements are guarded
+      (`ALTER TABLE IF EXISTS`, `ADD COLUMN IF NOT EXISTS`, `ADD KEY IF NOT EXISTS`), so a node
+      that has neither table, or that already ran it, applies it cleanly and reports the repeat
+      cases as warnings (`1060`, `1061`, `1146`) with `mysql` still exiting `0`.
 
 ### 4. `deploy/connect-distributed.properties`
 
