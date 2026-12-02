@@ -73,6 +73,11 @@ with `refresh_configured: false`, never plain `stale`.
 ### MariaDB per node
 Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTIONS.md`.
 
+- Apply `sql/soft-delete.sql` after `sql/schema.sql` on every node: it adds `deleted_at` and an
+  index to `accounts` and `settings`, leaves their other columns and keys alone, and is guarded,
+  so re-running it is a no-op. Readers then filter `deleted_at IS NULL` on every node — a filter
+  on one side only turns a soft-deleted row into phantom drift.
+
 - Database `fiatgodx_scan`, user `'scan'@'%'`.
 - Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
   `REPLICATION SLAVE, REPLICATION CLIENT ON *.*`. The replication pair is what Debezium's binlog
