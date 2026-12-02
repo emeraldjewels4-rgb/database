@@ -60,6 +60,16 @@ SELECT COUNT(*) AS soft_deleted FROM fiatgodx_scan.accounts WHERE deleted_at
 SELECT email, COUNT(*) AS c FROM fiatgodx_scan.accounts
  WHERE deleted_at IS NULL
  GROUP BY email HAVING c > 1;
+
+-- After reviving a row (INSERT … ON DUPLICATE KEY UPDATE deleted_at = NULL):
+-- one row for the key, and it is live. `rows_for_key` above 1 means two
+-- identities now share a key, which the plain-UNIQUE design is there to prevent.
+SELECT email,
+       COUNT(*)                      AS rows_for_key,
+       SUM(deleted_at IS NULL)       AS live_rows
+  FROM fiatgodx_scan.accounts
+ WHERE email = 'the-key-just-revived'
+ GROUP BY email;
 ```
 
 ## Per-Node Commands (for each of 3 hosts)
@@ -197,9 +207,15 @@ its before-image is written back and the row returns. `ledger_entries` has no `d
 ledger row records that money moved and is corrected by a reversal entry, not hidden. Readers
 filter `deleted_at IS NULL` on every node; `deleted_at` must stay out of `IMMUTABLE_COLUMNS` in
 `scripts/apply_consumer.py`, or the marker is stripped before the apply and never reaches a
-replica. Unique keys are a per-table decision — a plain `UNIQUE` key keeps blocking a
-soft-deleted value, so either revive the row or, where the key must be reusable, add a generated
-live-key column and index that, with the two conditions `sql/migrate-soft-delete.sql` sets out.
+replica. Unique keys are left exactly as they are, and re-creating a deleted row revives it:
+`INSERT … ON DUPLICATE KEY UPDATE deleted_at = NULL` leaves one live row. That is the stack's
+existing behaviour (`sink-mutable.json` is `insert.mode: upsert`; `apply_consumer.py` applies both
+tables with `ON DUPLICATE KEY UPDATE` over every non-immutable column), and it keeps a deleted
+row's identity — and the ledger history hanging off it — from passing to a different account.
+Releasing a key would need a generated live-key column plus a unique index, and that column has to
+be stripped from the capture or the sink fails with `1906`; `sql/migrate-soft-delete.sql` keeps
+that as the documented fallback. `sql/verify-keys.sql` lists the secondary `UNIQUE` indexes that
+decide which keys are involved.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |

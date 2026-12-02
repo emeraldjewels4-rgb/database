@@ -71,18 +71,42 @@ ALTER TABLE IF EXISTS settings
 -- would never be set on the replica.
 --
 -- ---------------------------------------------------------------------------
--- Unique keys are NOT changed here. Which change is right depends on each
--- table's actual keys, and those are unknown until sql/verify-keys.sql is run
--- on a node. The options, measured on MariaDB 11.4.2 against a business key
--- such as `email`:
+-- UNIQUE KEYS: KEEP THEM, AND RE-CREATE BY REVIVING THE ROW.
 --
--- 1. Leave the key alone — correct when a key must never be reused.
---      Re-inserting a soft-deleted key fails, 1062 Duplicate entry.
---      Repair by reviving the row instead of inserting a new one:
---        INSERT INTO accounts (email, ...) VALUES (...)
---          ON DUPLICATE KEY UPDATE deleted_at = NULL, ...;
---      One row remains, with deleted_at NULL. apply_consumer.py already sets
---      every non-immutable column, so it revives this way on its own.
+-- No unique-key DDL is part of this migration. A soft-deleted row keeps its
+-- key, a plain INSERT of that key fails 1062, and re-creating means
+--
+--   INSERT INTO accounts (email, ...) VALUES (...)
+--     ON DUPLICATE KEY UPDATE deleted_at = NULL, ...;
+--
+-- which leaves exactly one row, live (verified on MariaDB 11.4.2: plain INSERT
+-- → 1062 Duplicate entry; upsert → one row, deleted_at NULL).
+--
+-- What the repository shows decides this, rather than a preference:
+--
+--   * The stack already upserts, so revival is its existing behaviour.
+--     sink-mutable.json runs `insert.mode: upsert`, and apply_consumer.py
+--     applies the mutable tables with INSERT ... ON DUPLICATE KEY UPDATE over
+--     every non-immutable column — deleted_at included. A repeated business key
+--     updates the existing row on every node, with no new schema and no new
+--     code path.
+--   * Releasing the key would cost a connector change. The reusable-key design
+--     below needs a generated live_* column, and Debezium captures generated
+--     columns as ordinary fields: the sink would then name that column in its
+--     INSERT and stop with 1906 unless the source connector strips it. This
+--     change deliberately leaves the connector configs alone.
+--   * The key is the identity. An accounts row is what ledger entries hang off,
+--     and a settings row is identified by its name. Releasing the key gives a
+--     deleted row's identity — and everything recorded against it — to a
+--     different account; re-creating a setting should edit that setting.
+--
+-- If a key genuinely must be released (a new account using an email that a
+-- different, deleted account held), that is an explicit act on that row, not a
+-- property of the column: keep deleted_at set, and change the old row's key
+-- itself (suffix it, or archive it elsewhere) before the new one is inserted.
+--
+-- The reusable-key option, kept here as a documented alternative because the
+-- tables' real keys are still unknown until sql/verify-keys.sql is run:
 --
 -- 2. Make the key reusable — generated live key plus a unique index on it.
 --        ALTER TABLE accounts

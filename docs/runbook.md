@@ -138,12 +138,19 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   - `deleted_at` must not join `IMMUTABLE_COLUMNS` in `scripts/apply_consumer.py` (`origin_node`,
     `created_at`). That set is stripped before an apply, so the marker would never be set on a
     replica.
-  - Uniqueness needs a decision per table, not a blanket rule, and `sql/migrate-soft-delete.sql` carries
-    the measured detail: a plain `UNIQUE` key keeps occupying a soft-deleted key (re-insert fails
-    with 1062, so revive with `ON DUPLICATE KEY UPDATE deleted_at = NULL`), while a key that must
-    be reusable needs a generated live-key column plus a unique index on it — and that column has
-    to be stripped from the capture, or the sink fails with 1906. `UNIQUE (key, deleted_at)` does
-    **not** work: NULL is distinct in a unique index, so live duplicates become legal.
+  - Uniqueness: keep every existing key and re-create by **reviving** the row — `INSERT … ON
+    DUPLICATE KEY UPDATE deleted_at = NULL`, which leaves one live row. That is what the stack
+    already does (`sink-mutable.json` is `insert.mode: upsert`, and `apply_consumer.py` applies
+    both tables with `ON DUPLICATE KEY UPDATE` over every non-immutable column), so it needs no
+    schema change beyond `deleted_at` and no connector change. It is also the honest reading of
+    what the key means: an `accounts` row is what ledger entries hang off, and a `settings` row is
+    its name, so handing a deleted row's key to a different account would inherit its history.
+    Releasing a key instead means a generated live-key column plus a unique index on it, and that
+    column has to be stripped from the capture or the sink fails with 1906 — a connector edit this
+    change does not make; `sql/migrate-soft-delete.sql` keeps it documented as the fallback, with
+    the two conditions. `UNIQUE (key, deleted_at)` is not an option at all: NULL is distinct in a
+    unique index, so live duplicates become legal. `sql/verify-keys.sql` now lists the secondary
+    `UNIQUE` indexes as well as primary keys, which is what settles which keys a node actually has.
 - Still open: `pk.mode: record_key` needs a non-null record key, so a captured table with no
   primary key fails the sink — `accounts` and `settings` have no DDL in this repository, so
   their keys are unverified; no DLQ (`errors.tolerance`,
