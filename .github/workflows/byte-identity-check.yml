@@ -12,6 +12,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Manual trigger. Added after pull_request runs stopped being created for
+  # this repository on 2026-12-02 (pushes to branches and PR head updates
+  # produced no run at all, while Actions stayed enabled and the workflow
+  # stayed active). A dispatch runs this file against any ref, which is the
+  # only way to get a conclusion attached to a commit when the automatic
+  # events do not arrive:
+  #   gh workflow run byte-identity-check.yml --ref <branch>
+  workflow_dispatch:
 
 # The runner image is pinned to an explicit OS version for the same goal as the
 # action pins: keep CI from changing on its own. `ubuntu-latest` is a moving
