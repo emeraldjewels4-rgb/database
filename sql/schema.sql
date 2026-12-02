@@ -39,17 +39,13 @@ SET balance = balance + NEW.amount,
     updated_at = NOW()
 WHERE origin_node = NEW.origin_node;
 
--- Trigger: reverse cached_balance when a delete removes a ledger row.
--- Replication never deletes a ledger row (the ledger sink drops deletes and
--- tombstones), so this fires for a local delete on the row's origin node; without
--- it that node's balance would keep counting a row it no longer has.
-CREATE TRIGGER balance_after_delete
-AFTER DELETE ON ledger_entries
-FOR EACH ROW
-UPDATE cached_balance
-SET balance = balance - OLD.amount,
-    updated_at = NOW()
-WHERE origin_node = OLD.origin_node;
+-- There is deliberately no DELETE trigger and no balance_after_delete.
+-- A propagated delete never reaches this table (the ledger sink drops both the
+-- delete event and the tombstone), and a row here records that money moved: it
+-- stays. A wrong entry is corrected by inserting a reversal row with
+-- amount = -original_amount, which balance_after_insert already applies and
+-- which every node converges on through the normal insert path. Erasing the row
+-- instead would leave the balance with no entry accounting for it.
 
 -- Origin node enumeration
 -- Values: 'windows', 'linux', 'x10'

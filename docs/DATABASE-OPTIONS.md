@@ -175,8 +175,10 @@ record key — which the connector requires for `insert.mode: upsert` and which 
 requires in turn; it also sets `delete.enabled: true`, so its tombstone becomes a `DELETE` by
 primary key. The ledger sink sets neither, and its `insert.mode` stays `insert`: with the
 tombstone dropped before it, `ledger_entries` sees inserts and updates only, so no replicated
-record can overwrite or remove an audit row. `sql/schema.sql` carries an `AFTER DELETE` trigger so
-`cached_balance` still reverses when a ledger row is deleted locally on its origin node.
+record can overwrite or remove an audit row. `sql/schema.sql` has no `AFTER DELETE` trigger: a
+ledger row records that money moved, so a wrong entry is corrected by inserting a reversal row
+(`amount = -original_amount`), which `balance_after_insert` applies and which every node receives
+through the normal insert path.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |

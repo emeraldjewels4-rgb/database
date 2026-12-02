@@ -74,14 +74,17 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
   `REPLICATION SLAVE, REPLICATION CLIENT ON *.*`. The replication pair is what Debezium's binlog
   reader needs; a host granted only the first line leaves the source connector unable to read.
-- `ledger_entries` is insert-only by convention: `BIGINT AUTO_INCREMENT` primary key,
+- `ledger_entries` is insert-only: `BIGINT AUTO_INCREMENT` primary key,
   `origin_node ENUM('windows','linux','x10')`, indexes on origin and timestamp. The sink only
-  inserts and deletes, never updates: a row appears on insert or on a replicated insert, and
-  disappears only when a source delete is propagated.
-- `cached_balance` holds one row per `origin_node`, maintained by triggers
-  `balance_after_insert` (`balance + NEW.amount`) and `balance_after_delete`
-  (`balance - OLD.amount`). The triggers only update a row that already exists, and nothing in
-  this repository seeds those rows — the table starts empty.
+  inserts: it never updates, and it drops both the delete event and the tombstone, so a row
+  appears on insert or on a replicated insert and is never removed by replication. A row here
+  records that money moved, so a wrong entry is corrected by inserting a reversal row
+  (`amount = -original_amount`) rather than by deleting the original.
+- `cached_balance` holds one row per `origin_node`, maintained by the single trigger
+  `balance_after_insert` (`balance + NEW.amount`). There is no delete trigger: nothing
+  compensates a removal because replication never removes a ledger row, and a local hard delete
+  of an audit row must not look like a supported operation. The trigger only updates a row that
+  already exists, and nothing in this repository seeds those rows — the table starts empty.
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
   `AUTO_INCREMENT`, and no `auto_increment_offset`/`increment` is set anywhere. Two nodes can
   mint the same `id`.
