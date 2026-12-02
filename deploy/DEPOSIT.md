@@ -146,19 +146,36 @@ count is wrong.
 - [ ] Check: distinguishes mutable from insert-only tables (that is its whole job per README),
       reads connection details from the environment, no hardcoded credentials.
 
-### 7. `scripts/recon_check.py`
+### 7. `scripts/recon_check.py` — operator-supplied
 
-This file is not in the repository yet. `scripts/recon-wrapper.sh` runs the checker from
-`/usr/local/bin/recon_check.py` (overridable with `RECON_CHECK`), so on a provisioned machine
-it can be machine-side; `deploy/deploy recon` reads `scripts/recon_check.py`, so until the
-file is deposited here `recon` reports `3 BLOCKED` rather than a pass — and `verify`, which
-folds recon's code in, reports `3` as well.
+This file is **supplied by the operator from the working project; it is not part of this
+skeleton and is not written here.** Two copies are involved:
 
-- [ ] Copy from the working project.
-- [ ] Check: read-only (no writes, no DDL), and exits with the shared convention
-      `0/1/2/3/4` so `deploy/deploy recon NODE=<node>` can pass the code through.
-- [ ] Record the arguments it expects in `docs/runbook.md`; `deploy/deploy recon NODE=<node>`
-      currently calls it with none and its argument wiring lands with this file.
+- `scripts/recon_check.py` in this repository — what `deploy/deploy recon` (and therefore
+  `verify`) runs.
+- `/usr/local/bin/recon_check.py` on the machine — the wrapper's default `RECON_CHECK`, run
+  hourly from cron, overridable with `RECON_CHECK`.
+
+Until it is supplied, `recon` reports `3 BLOCKED` and `verify` inherits `3`: a reconciliation
+that never read anything is not a pass, and `3` outranks `4` on the ladder, so a deposit that
+has not run its checker cannot report the checklist's pass condition.
+
+What it must do — the contract, not an implementation:
+
+- [ ] Read-only: no writes, no DDL, no connector restarts. It compares and reports.
+- [ ] Compare what the stack guarantees (README, "Key Design Elements"; `sql/schema.sql`:
+      insert-only `ledger_entries`, trigger-maintained `cached_balance`): each node's ledger
+      entries against the others over the same window, reporting divergence with counts per node
+      pair. The window, tables and join keys belong to the working project.
+- [ ] Take connection details from the environment the wrapper already exports: `/etc/recon/config`
+      supplies `RECON_HOST` and `RECON_TOKEN` and is sourced with `set -a`, so the child inherits
+      them. Record any further arguments in `docs/runbook.md`; `deploy/deploy recon NODE=<node>`
+      passes none today.
+- [ ] Exit with the shared convention, one code only: `0` PASS — read and compared, no drift;
+      `1` FAIL — drift found; `2` HARNESS ERROR — could not read or compare; `3` BLOCKED — a
+      prerequisite is missing (config, credential, endpoint); `4` NOT RUN — nothing to read yet;
+      `64` usage. The wrapper maps any other code to `2`.
+- [ ] Never report `0` for "could not read": fail closed, as the wrapper does.
 
 ### 8. `scripts/x10_push.php`
 
@@ -343,7 +360,7 @@ be exactly what this document exists to prevent.
 | Path | What is here | Who supplies it | Today |
 | --- | --- | --- | --- |
 | `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the working project | the explorer check is skipped as `4 NOT RUN` and named in the gate summary |
-| `scripts/recon_check.py` | absent (step 7) | the working project | `recon` reports `3 BLOCKED` and `verify` inherits `3` |
+| `scripts/recon_check.py` | absent (step 7) | operator, from the working project; step 7 states the contract | `recon` reports `3 BLOCKED` and `verify` inherits `3` |
 | `deploy/connectors/source-mariadb.json` | config key `"database.password": "PLACEHOLDER"` | operator, from `CONNECT_SOURCE_DB_PASSWORD` in `deploy/secrets.env`, at registration | a placeholder, so step 5 accepts it; a real value here would be the defect |
 | `deploy/connectors/sink-mutable.json`, `deploy/connectors/sink-ledger.json` | config key `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
 | `deploy/connectors/source-mariadb.json` | no `origin_node`; the `dropOrigin` transform *removes* the field (`RemoveField$SPECIFIED`) instead of dropping other nodes' events | operator, per node, recorded in `docs/runbook.md` | step 5 checks the registration rather than the file; `OriginNodePredicate` cannot act until the transform is reconciled upstream |
