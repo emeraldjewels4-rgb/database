@@ -13,12 +13,19 @@ on:
   pull_request:
     branches: [main]
 
+# The runner image is pinned to an explicit OS version for the same goal as the
+# action pins: keep CI from changing on its own. `ubuntu-latest` is a moving
+# label -- GitHub migrated it from 24.04 to 26.04 in November 2026, which
+# changes the tools and packages under the job with no change here. An OS
+# version label is as specific as GitHub allows (its image builds still receive
+# updates), so this fixes the release; moving to another one is a deliberate
+# edit.
 jobs:
   check-byte-identity:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       # actions/checkout v5.1.0 — node24, so the Node 20 deprecation warning is
-      # gone. Needs runner 2.327.1 or later, which ubuntu-latest is.
+      # gone. Needs runner 2.327.1 or later, which the ubuntu-26.04 image provides.
       - name: Checkout this repo (database)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
