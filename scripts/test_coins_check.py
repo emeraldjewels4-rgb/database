@@ -135,29 +135,29 @@ class TestCoinsCheckExitCodes:
         assert code == 1
         assert result["status"] == "stale"
 
-    def test_exit_2_unusable_negative_server_age(self):
-        """Negative server age → unusable → exit 2."""
+    def test_exit_2_unreadable_negative_server_age(self):
+        """Negative server age → unreadable-timestamp → exit 2."""
         code, result = coins_check(server_age="-5")
         assert code == 2
-        assert result["status"] == "unusable-timestamp"
+        assert result["status"] == "unreadable-timestamp"
 
-    def test_exit_2_unusable_negative_one(self):
-        """Negative server age -1 → unusable → exit 2."""
+    def test_exit_2_unreadable_negative_one(self):
+        """Negative server age -1 → unreadable-timestamp → exit 2."""
         code, result = coins_check(server_age="-1")
         assert code == 2
-        assert result["status"] == "unusable-timestamp"
+        assert result["status"] == "unreadable-timestamp"
 
-    def test_exit_2_unusable_unparseable(self):
-        """Unparseable server age → unusable → exit 2."""
+    def test_exit_2_unreadable_unparseable(self):
+        """Unparseable server age → unreadable-timestamp → exit 2."""
         code, result = coins_check(server_age="abc")
         assert code == 2
-        assert result["status"] == "unusable-timestamp"
+        assert result["status"] == "unreadable-timestamp"
 
-    def test_exit_2_unusable_empty_string(self):
-        """Empty string server age → unusable → exit 2."""
+    def test_exit_2_unreadable_empty_string(self):
+        """Empty string server age → unreadable-timestamp → exit 2."""
         code, result = coins_check(server_age="")
         assert code == 2
-        assert result["status"] == "unusable-timestamp"
+        assert result["status"] == "unreadable-timestamp"
 
     def test_exit_3_blocked_503_refresh_phrase(self):
         """503 + 'refresh is not configured' → blocked → exit 3."""
