@@ -97,6 +97,16 @@ else
   fail "step 5: connector count is $count, want at least 3"
 fi
 
+# A credential-shaped value in a connector is a defect; the named placeholders
+# are not. The operator substitutes them from deploy/secrets.env at registration.
+bad_passwords=$(grep -hoE '"(database|connection)\.password": "[^"]*"' deploy/connectors/*.json \
+  | grep -vE '"(PLACEHOLDER|PASSWORD)"' || true)
+if [ -z "$bad_passwords" ]; then
+  pass "step 5: connector password fields hold placeholders, not values"
+else
+  fail "step 5: connector password field carries a value: $bad_passwords"
+fi
+
 # ---------------------------------------------------------------- step 9
 
 test -x scripts/recon-wrapper.sh

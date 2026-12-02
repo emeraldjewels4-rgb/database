@@ -29,6 +29,8 @@ no runtime state and no database dumps are stored here.
     source-mariadb.json        Debezium source (one set for the project)
     sink-mutable.json          JDBC sink, mutable tables
     sink-ledger.json           JDBC sink, insert-only ledger
+    # password fields are placeholders; the operator substitutes the
+    # CONNECT_*_DB_PASSWORD values from deploy/secrets.env at registration
     source-mariadb-<node>.json and sink-<node>-{mutable,ledger}.json also accepted
   secrets.env.example          copy to deploy/secrets.env (untracked)
   cron.d/recon-wrapper         machine-side cron entry
