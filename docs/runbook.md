@@ -87,9 +87,17 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   reader needs; a host granted only the first line leaves the source connector unable to read.
 - `ledger_entries` is insert-only by convention: `BIGINT AUTO_INCREMENT` primary key,
   `origin_node ENUM('windows','linux','x10')`, indexes on origin and timestamp.
-- `cached_balance` holds one row per `origin_node`, maintained by trigger
-  `balance_after_insert` (`balance + NEW.amount`). The trigger only updates a row that already
-  exists, and nothing in this repository seeds those rows — the table starts empty.
+- `cached_balance` holds one row per `origin_node`, maintained by the single trigger
+  `balance_after_insert` (`balance + NEW.amount`). It is an upsert: the first ledger entry for an
+  origin creates that origin's row, later entries add to it. An `UPDATE … WHERE origin_node = …`
+  matched no row on the first entry and dropped the amount silently, so nothing seeds the table
+  and it starts empty by design — the first insert fills it.
+- There is no delete trigger: nothing compensates a removal because replication never removes a
+  ledger row, and a local hard delete of an audit row must not look like a supported operation.
+  Deleting a ledger row therefore leaves `cached_balance` where it was; the balance moves only by
+  inserting an entry, which is why a correction is a reversal row and not a delete.
+  `sql/schema.sql`'s insert/delete behaviour is covered by the `Schema Check (MariaDB)` workflow,
+  which applies the schema to a throwaway MariaDB and asserts exactly that.
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
   `AUTO_INCREMENT`, and no `auto_increment_offset`/`increment` is set anywhere. Two nodes can
   mint the same `id`.

@@ -1,0 +1,142 @@
+# Checks the trigger behaviour that sql/schema.sql claims, on a real MariaDB,
+# instead of trusting the DDL by reading it.
+#
+# The balance moves only when a ledger row is inserted: a ledger row records money
+# moved, so the schema deliberately has no delete trigger and replication never
+# removes one either. The check therefore asserts, for an origin that already has
+# a cached_balance row and for one that has none:
+#   - the insert creates/moves the balance (an origin with no row included),
+#   - deleting the ledger row leaves the balance untouched,
+#   - a reversal row (amount = -original) brings it back to zero.
+#
+# A throwaway database per run, no credentials outside this job, and the server
+# is the same major version the stack targets.
+
+name: Schema Check (MariaDB)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cached-balance:
+    runs-on: ubuntu-26.04
+
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: fiatgodx_scan
+        ports:
+          - 3306:3306
+        # The job's first SQL statement fails on a server that is still
+        # initialising, so gate on a real connection rather than on the
+        # container being "started".
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - name: Checkout this repo (database)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
+      - name: Install the MariaDB client
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mariadb-client
+
+      - name: Wait for MariaDB and apply the schema
+        env:
+          MYSQL_PWD: root
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            if mariadb-admin -h 127.0.0.1 -P 3306 -u root ping >/dev/null 2>&1; then
+              echo "MariaDB is accepting connections (attempt $i)."
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              echo "::error::MariaDB never accepted connections."
+              exit 1
+            fi
+            sleep 1
+          done
+
+          mariadb -h 127.0.0.1 -P 3306 -u root \
+            -e "CREATE DATABASE IF NOT EXISTS fiatgodx_scan"
+          mariadb -h 127.0.0.1 -P 3306 -u root fiatgodx_scan < sql/schema.sql
+
+          tables=$(mariadb -h 127.0.0.1 -P 3306 -u root -N -B fiatgodx_scan \
+            -e "SHOW TABLES" | sort | tr '\n' ' ')
+          echo "tables: $tables"
+          if [ "$tables" != "cached_balance ledger_entries " ]; then
+            echo "::error::sql/schema.sql did not create the expected tables: $tables"
+            exit 1
+          fi
+
+          triggers=$(mariadb -h 127.0.0.1 -P 3306 -u root -N -B \
+            -e "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS
+                WHERE TRIGGER_SCHEMA='fiatgodx_scan'" | sort | tr '\n' ' ')
+          echo "triggers: $triggers"
+
+      - name: cached_balance moves on insert only and returns to zero by reversal
+        env:
+          MYSQL_PWD: root
+        run: |
+          set -euo pipefail
+
+          sql() { mariadb -h 127.0.0.1 -P 3306 -u root -N -B fiatgodx_scan -e "$1"; }
+          balance() { sql "SELECT balance FROM cached_balance WHERE origin_node='$1'"; }
+          rows() { sql "SELECT COUNT(*) FROM cached_balance WHERE origin_node='$1'"; }
+
+          fail=0
+          check() { # check <label> <expected> <actual>
+            if [ "$2" = "$3" ]; then
+              echo "  PASS  $1: $3"
+            else
+              echo "::error::$1: expected $2, got ${3:-<no row>}"
+              fail=1
+            fi
+          }
+
+          echo "Case 1: the origin already has a cached_balance row"
+          sql "INSERT INTO cached_balance (origin_node, balance, updated_at)
+               VALUES ('windows', 0, NOW())"
+          sql "INSERT INTO ledger_entries (origin_node, amount, timestamp)
+               VALUES ('windows', 25.5000, NOW())"
+          check "balance after insert" "25.5000" "$(balance windows)"
+          sql "DELETE FROM ledger_entries WHERE origin_node='windows'"
+          check "balance after a delete (no delete trigger)" "25.5000" "$(balance windows)"
+          check "ledger row is gone" "0" \
+            "$(sql "SELECT COUNT(*) FROM ledger_entries WHERE origin_node='windows'")"
+          sql "INSERT INTO ledger_entries (origin_node, amount, timestamp)
+               VALUES ('windows', -25.5000, NOW())"
+          check "balance after the reversal row" "0.0000" "$(balance windows)"
+
+          echo "Case 2: no cached_balance row exists for the origin"
+          sql "INSERT INTO ledger_entries (origin_node, amount, timestamp)
+               VALUES ('x10', 10.0000, NOW())"
+          check "cached_balance row created by the insert" "1" "$(rows x10)"
+          check "balance after insert" "10.0000" "$(balance x10)"
+          sql "DELETE FROM ledger_entries WHERE origin_node='x10'"
+          check "balance after a delete (no delete trigger)" "10.0000" "$(balance x10)"
+          sql "INSERT INTO ledger_entries (origin_node, amount, timestamp)
+               VALUES ('x10', -10.0000, NOW())"
+          check "balance after the reversal row" "0.0000" "$(balance x10)"
+
+          if [ "$fail" -ne 0 ]; then
+            echo ""
+            echo "cached_balance did not behave as sql/schema.sql documents; see the errors above."
+            exit 1
+          fi
+          echo ""
+          echo "cached_balance moved on insert only and returned to zero by reversal, in both cases."

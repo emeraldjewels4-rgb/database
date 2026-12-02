@@ -28,14 +28,19 @@ CREATE TABLE cached_balance (
 -- from it -- so run sql/verify-keys.sql on a node to see the keys it actually
 -- has, and add the real DDL here once it is known.
 
--- Trigger: maintain cached_balance on each INSERT to ledger_entries
+-- Trigger: maintain cached_balance on each INSERT to ledger_entries.
+-- The upsert is deliberate: an UPDATE would match no row for an origin that has
+-- never had an entry and the amount would be dropped silently, leaving that
+-- origin with no balance at all. The first insert creates the row, later ones
+-- add to it.
 CREATE TRIGGER balance_after_insert
 AFTER INSERT ON ledger_entries
 FOR EACH ROW
-UPDATE cached_balance
-SET balance = balance + NEW.amount,
-    updated_at = NOW()
-WHERE origin_node = NEW.origin_node;
+INSERT INTO cached_balance (origin_node, balance, updated_at)
+VALUES (NEW.origin_node, NEW.amount, NOW())
+ON DUPLICATE KEY UPDATE
+  balance = cached_balance.balance + NEW.amount,
+  updated_at = NOW();
 
 -- Origin node enumeration
 -- Values: 'windows', 'linux', 'x10'
