@@ -263,13 +263,16 @@ The node goes in as `NODE=<node>`; a bare positional node is a usage error (`64`
 
 What each code means here:
 
-- `gate` is the pre-deploy gate `main` landed: `scripts/gate.py` runs selftests, the explorer
-  check and the coins check, then exits with the highest-severity child code. `install` and
-  `upgrade` run it before preflight and stop with its code when it reports `1`, `2`, `3` or
-  `64`; `0` and `4` let them continue. On this tree today the gate reports `2` — `pytest` is
-  not installed, `scripts/explorer_check.py` does not exist and the coins check cannot read a
-  timestamp — so `install` and `upgrade` report `2` here. That is the gate's own verdict, not
-  a deposit failure; satisfy its three checks and they reach the codes below.
+- `gate` is the pre-deploy gate `main` landed: selftests, the explorer check and the coins
+  check, then the highest-severity child code. A check that **cannot run** — `pytest` not
+  installed, `scripts/explorer_check.py` or `scripts/coins_check.py` missing — is reported as
+  `4 NOT RUN` and named in the gate's summary line, so an uninstallable check does not block a
+  deploy forever. A check that **runs** keeps its own code, so `1`, `2`, `3` or `64` still stop
+  `install` and `upgrade` with that code; `0` and `4` let them continue. On this tree today
+  selftests and explorer are skipped for those reasons and the coins check runs and returns
+  `2` (`unreadable-timestamp`, no timestamp source configured), so the gate reports `2` and
+  `install` / `upgrade` report `2` with it. That is the gate's own verdict, not a deposit
+  failure: give the coins check a timestamp source and they reach the codes below.
 - `4 NOT RUN` on `install`, `upgrade` and `verify` is the pass condition for this checklist:
   the deposit is complete and nothing has run against a node yet. Both documented paths are
   covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.

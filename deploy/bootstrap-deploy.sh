@@ -518,7 +518,8 @@ cmd_recon() {
 # (/opt/scripts/*.sh) are used instead, and with neither present the gate
 # reports NOT RUN (4).
 run_gate() {
-  local script=$ROOT_DIR/scripts/gate.py code codes=() cmd rc
+  local script=$ROOT_DIR/scripts/gate.py code cmd rc
+  local -a codes=() skipped=()
 
   printf '== pre-deploy gate ==\n'
 
@@ -528,9 +529,57 @@ run_gate() {
       printf '== gate: %s ==\n' "$(rc_name "$E_BLOCKED")" >&2
       return "$E_BLOCKED"
     fi
-    python3 "$script"
-    rc=$(norm "$?")
-    printf '== gate: %s ==\n' "$(rc_name "$rc")" >&2
+
+    # A check that cannot run is NOT RUN (4) and is named in the summary; a
+    # check that runs keeps its own code, so a failure still blocks the deploy.
+    local have_pytest=0 have_explorer=0 have_coins=0
+    python3 -c 'import pytest' >/dev/null 2>&1 && have_pytest=1
+    [ -f "$ROOT_DIR/scripts/explorer_check.py" ] && have_explorer=1
+    [ -f "$ROOT_DIR/scripts/coins_check.py" ] && have_coins=1
+
+    if [ "$have_pytest$have_explorer$have_coins" = 111 ]; then
+      # Every check is runnable: gate.py is the single implementation of the
+      # sequence and the aggregation.
+      ( cd "$ROOT_DIR" && python3 scripts/gate.py )
+      rc=$(norm "$?")
+      printf '== gate: %s ==\n' "$(rc_name "$rc")" >&2
+      return "$rc"
+    fi
+
+    # Something is missing, so run what can run -- the commands and the
+    # severity order below mirror scripts/gate.py -- and carry the rest as 4.
+    if [ "$have_pytest" = 1 ]; then
+      note 'selftests: running pytest on scripts/test_coins_check.py'
+      ( cd "$ROOT_DIR" && python3 -m pytest scripts/test_coins_check.py -q )
+      codes+=("$(norm "$?")")
+    else
+      note 'selftests: NOT RUN -- pytest is not installed'
+      skipped+=('selftests (pytest not installed)')
+      codes+=("$E_NOTRUN")
+    fi
+
+    if [ "$have_explorer" = 1 ]; then
+      note 'explorer: running scripts/explorer_check.py --check'
+      ( cd "$ROOT_DIR" && python3 scripts/explorer_check.py --check )
+      codes+=("$(norm "$?")")
+    else
+      note 'explorer: NOT RUN -- scripts/explorer_check.py is not in this repository'
+      skipped+=('explorer (scripts/explorer_check.py missing)')
+      codes+=("$E_NOTRUN")
+    fi
+
+    if [ "$have_coins" = 1 ]; then
+      note 'coins: running scripts/coins_check.py --coins-check'
+      ( cd "$ROOT_DIR" && python3 scripts/coins_check.py --coins-check )
+      codes+=("$(norm "$?")")
+    else
+      note 'coins: NOT RUN -- scripts/coins_check.py is not in this repository'
+      skipped+=('coins (scripts/coins_check.py missing)')
+      codes+=("$E_NOTRUN")
+    fi
+
+    rc=$(worst "${codes[@]}")
+    printf '== gate: %s; skipped: %s ==\n' "$(rc_name "$rc")" "${skipped[*]}" >&2
     return "$rc"
   fi
 

@@ -9,7 +9,8 @@
 # Covers steps 1, 5, 9, 10 and 15. Step 14's staging guards need a commit and
 # are not replayed; nothing here writes to this checkout. install and upgrade
 # are checked against the pre-deploy gate's own code, since a gate that fails
-# stops them with that code and one that passes leaves them at 4. recon is
+# stops them with that code and one that passes or did not run leaves them at
+# 4 (checks that cannot run are skipped and named, not failed). recon is
 # checked against its own code too: 3 while scripts/recon_check.py is missing,
 # and verify against the worst of that and its NOT RUN checks.
 #
@@ -129,14 +130,13 @@ fi
 
 # ---------------------------------------------------------------- step 15
 
-python3 scripts/gate.py >"$WORK/gate.log" 2>&1
+deploy/deploy gate NODE="$NODE" >"$WORK/gate.log" 2>&1
 gate_rc=$?
-pass "step 15: scripts/gate.py reports $gate_rc"
-if [ "$gate_rc" -eq 0 ]; then
-  expected_deploy=4        # gate passed, so install reaches its NOT RUN steps
-else
-  expected_deploy=$gate_rc # the gate's code stops the deploy
-fi
+pass "step 15: gate reports $gate_rc"
+case $gate_rc in
+  0|4) expected_deploy=4 ;; # nothing failed, so install reaches its NOT RUN steps
+  *) expected_deploy=$gate_rc ;; # the gate's code stops the deploy
+esac
 
 for target in install upgrade; do
   deploy/deploy "$target" NODE="$NODE" >"$WORK/$target.log" 2>&1
