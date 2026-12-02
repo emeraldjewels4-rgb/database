@@ -1,53 +1,123 @@
 # Runbook — Operator Checklist
 
 ## Overview
-One-page operator checklist for pre-deploy gate, node provisioning, and reconciliation.
+One-page operator checklist for the pre-deploy gate, node provisioning, and reconciliation.
+Every claim below is checked against the file it names; where that file does not exist
+yet, the line says so instead of assuming it.
 
 ## Pointers (not duplicated commands)
-- `deploy/DATABASE-OPTIONS.md` — DB create/user/grant/ingest/refresh/verify commands
-- README cPanel section — cPanel host/user/token credentials path
+- `docs/DATABASE-OPTIONS.md` — DB create/user/grant and verify SQL, plus the connector POST bodies.
+  Its "Ingest / Refresh" section is a placeholder: `mv_balance` appears in no schema file, and
+  MariaDB has no `REFRESH MATERIALIZED VIEW`.
+- `README.md` — layout and the exit-code summary. It has **no** cPanel section; the cPanel
+  host/user/token path is not written down anywhere in this repository.
+- `sql/schema.sql` — the tables and trigger that actually exist.
+- `deploy/DEPOSIT.md` — what is still missing, and how each gap is proved.
 
 ## Pre-Deploy Gate (sequential, no short-circuit by default)
-1. **Selftests** — local health checks
-2. **Explorer** — network/reachability checks
-3. **Coins** — `--coins-check` on all three nodes
+Two implementations, the same three checks in the same order: `deploy/deploy gate` (node-less;
+`deploy/bootstrap-deploy.sh` runs it) and `scripts/gate.py` (reference implementation).
+
+1. **Selftests** — `python3 -m pytest scripts/test_coins_check.py -v`. The shell path skips this
+   with `4` when `pytest` cannot be imported, and names the reason.
+2. **Explorer** — `python3 scripts/explorer_check.py --check`. That file is not in this
+   repository, so the step is `4 NOT RUN` here; the shell path names it in the skipped list.
+3. **Coins** — `scripts/coins_check.py --coins-check --json`. The shell path treats
+   "unreadable-timestamp with no source" (no timestamp provider configured) as `4 NOT RUN` and
+   uses any other code as-is; `gate.py` passes the checker no data at all, so its coins step is `2`.
+
+A check that did not run is always named in the `== gate: <code>; skipped: <list> ==` line.
 
 ## Aggregation
-- Return the **highest-severity child code unmodified**
-- **Severity order**: `0 < 4 < 1 < 3 < 64 < 2`
-- **Skip force `4`** — if any child returns `4` (NOT RUN), it passes through as-is
+The two implementations rank severity differently. Do not read one ladder into the other:
 
-## Coins Check (\`--coins-check\`)
-- Exit `0` FRESH — age ≤ max (default 86400 s = 24h)
-- Exit `1` STALE — age > max
-- Exit `2` UNREADABLE TIMESTAMP — local timestamp unreadable
-- Exit `3` REFRESH NOT CONFIGURED — 503 with "refresh is not configured"
-- Exit `4` UNREACHABLE — server cannot be contacted
-- Exit `64` USAGE — bad arguments
-- Stale iff `age > max`; durations always `Hh Mm Ss`; default max age 86400
-- Millisecond durations floor to whole seconds; `0` after flooring is invalid
-- JSON status vocabulary: `fresh`, `stale`, `unreadable-timestamp`, `blocked`, `harness-error`, `not-run`, `invalid-usage`
-- 503 with refresh phrase is `blocked` + `refresh-not-configured`
+- `scripts/gate.py`: `0 < 4 < 1 < 3 < 64 < 2`
+- `deploy/deploy gate` (`rc_rank`): `0 < 4 < 3 < 2 < 1`, and any unrecognised code ranks with `2`
+
+Both return one child's code unmodified, never a synthesized value. `4` is **not** sticky: it
+outranks only `0`, so a skipped check forces `4` only when every other check passed.
+
+## Coins Check (`--coins-check`)
+Two modes — signed attestation (preferred) and legacy numeric age:
+
+- **Attestation**: `--attestation` JSON, or the individual `--shard-id`, `--merkle-root`,
+  `--valid-until`, `--signature`. HMAC-SHA256 over the canonical `{shard_id, merkle_root,
+  valid_until}`; secret from `--attestation-secret`, `COINS_ATTESTATION_SECRET` or
+  `ATTESTATION_SECRET`; allowed shards from `--allowed-shards` or `ALLOWED_SHARDS`.
+  First failure wins: bad signature → `64`, expired `valid_until` → `1`, `merkle_root` not
+  64 hex characters → `2`, shard not allowed → `3`.
+- **Legacy**: age from `--server-age`, else `--db-updated-at` against `--response-date`, else
+  `COINS_LOCAL_AGE`.
+- The script never contacts a host. Status and body are handed to it (`--http-status`,
+  `--response-body`).
+
+Exit codes:
+
+- `0` FRESH — age ≤ max (default 86400 s = 24h)
+- `1` STALE — age > max
+- `2` UNREADABLE TIMESTAMP — no usable timestamp, or a malformed attestation field
+- `3` BLOCKED — 503 whose body contains "refresh is not configured", or shard not in the allowed set
+- `64` USAGE — bad arguments, invalid input, or a failed signature
+- `4` is **never produced by this script**. It is a gate-level code for a check that could not
+  run. There is no "unreachable" code: a caller that cannot reach a host must map that itself.
+
+Stale iff `age > max`; durations always `Hh Mm Ss`; fractional seconds floor to whole seconds
+and `0` is a valid age (fresh). JSON statuses emitted are exactly `fresh`, `stale`,
+`unreadable-timestamp`, `blocked`, `invalid-usage`; a 503 with the refresh phrase is `blocked`
+with `refresh_configured: false`, never plain `stale`.
 
 ## Node Provisioning
 ### MariaDB per node
-- Create database: `CREATE DATABASE fiatgodx_scan;`
-- Create user: `CREATE USER 'scan'@'%' IDENTIFIED BY 'PASSWORD'`
-- Grants: `GRANT SELECT, INSERT, UPDATE ON fiatgodx_scan.* TO 'scan'@'%'`
-- `ledger_entries` insert-only; `cached_balance` trigger-maintained
-- `origin_node` includes `x10`; PK collision avoidance via auto-increment offsets or UUIDs
+Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTIONS.md`.
 
-### Kafka Connect (3-node distributed)
-- `connect-distributed.properties` configured for 3 nodes
-- Debezium source: drops events whose `origin_node` is the other node
-- JDBC sinks: upsert for mutable tables, insert-only for `ledger_entries`
-- DLQ, prefix-stripping `RegexRouter`
-- `OriginNodePredicate` fails closed on null/unknown origin; config key `drop.origin.node`
+- Database `fiatgodx_scan`, user `'scan'@'%'`.
+- Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
+  `REPLICATION SLAVE, REPLICATION CLIENT ON *.*`. The replication pair is what Debezium's binlog
+  reader needs; a host granted only the first line leaves the source connector unable to read.
+- `ledger_entries` is insert-only by convention: `BIGINT AUTO_INCREMENT` primary key,
+  `origin_node ENUM('windows','linux','x10')`, indexes on origin and timestamp.
+- `cached_balance` holds one row per `origin_node`, maintained by trigger
+  `balance_after_insert` (`balance + NEW.amount`). The trigger only updates a row that already
+  exists, and nothing in this repository seeds those rows — the table starts empty.
+- Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
+  `AUTO_INCREMENT`, and no `auto_increment_offset`/`increment` is set anywhere. Two nodes can
+  mint the same `id`.
+
+### Kafka Connect
+- `deploy/connect-distributed.properties` is a placeholder, not a 3-node worker config: a single
+  `member.id=connect-1`, `bootstrap.servers=localhost:9072`, and keys no Connect worker reads
+  (`file.list.class`, `drop.origin.node.*`, `route.*`, `dlq.topic.name`). Nothing in this
+  repository has run it against a cluster.
+- Source `deploy/connectors/source-mariadb.json` applies `RemoveField$SPECIFIED` to
+  `origin_node` — it strips the field from every event; it does **not** drop another node's
+  events. Its `database.history.kafka.topic` is `"schema-changes fiatgodx"`, which contains a
+  space and is not a legal topic name.
+- Sinks: `sink-ledger.json` uses `insert.mode: insert` on `ledger_entries`; `sink-mutable.json`
+  uses `insert.mode: upsert` on `accounts,settings` and sets `update.key: id`, which is not a
+  JDBC sink property — primary-key handling needs `pk.mode`/`pk.fields`, and neither is set.
+  Both apply RegexRouter transforms that strip a `fiatgodx.` prefix.
+- **No DLQ is configured.** `dlq.topic.name` is not a connector setting, and no connector sets
+  `errors.tolerance` or `errors.deadletterqueue.topic.name`.
+- `kafka-connect/OriginNodePredicate.java` is source only, and not wired in: no connector or
+  properties file references it (the properties' `drop.origin.node.*` point at `RemoveField`),
+  it uses `Map`, `Configured` and `Config` that it never imports, and `pom.xml` names a main
+  class in a package the file does not declare and has no `src/main/java` tree, so Maven builds
+  nothing from it. Its logic does fail closed on a null/unknown origin and honours
+  `drop.origin.node` (default `none` = drop nothing).
 
 ### Scripts & Configs
-- `apply_consumer.py`: mutable transactions, excludes immutable columns, retries failed applies, lazy connections, whitelists tables
-- `x10_push.php`: prepared statements, omits `id`, checks errors, wraps batches in transactions
-- Test table: 80 rows (1–80); rows 7, 56 corrected; 16–27 = `1`; 33–40 = `3`; harness-error, not-run, invalid-usage rows added
+- `scripts/apply_consumer.py` — per-record apply: `INSERT IGNORE` for `ledger_entries`,
+  `INSERT … ON DUPLICATE KEY UPDATE` for the other whitelisted tables (`accounts`, `settings`,
+  `ledger_entries`); `origin_node` and `created_at` are stripped before apply; one commit per
+  record. Not runnable as committed: it imports `psycopg2` (a PostgreSQL driver) while
+  `get_connection` calls `mysql.connector`, and `main()` is a stub — the Kafka consumer and the
+  retry loop exist only as comments, so "retries failed applies" is a design note, not behaviour.
+- `scripts/x10_push.php` — one prepared `INSERT` per record that omits `id`, all inside a single
+  transaction that rolls back on exception. Also not runnable as committed: the file opens
+  `<?php` twice at the top, and `$records` is never assigned.
+- The "80-row table" is not a fixture in this repository — no file contains those rows. The
+  executed spec is `scripts/test_coins_check.py` (pytest): age-source parsing, the exit codes
+  and statuses above, and the floor-to-zero case.
 
 ### Recon Checker (`scripts/recon_check.py`, operator-supplied)
 
@@ -88,17 +158,26 @@ One-page operator checklist for pre-deploy gate, node provisioning, and reconcil
   kept, compressed, recreated `0640 root adm`.
 
 ## Web9999
-- `/api/web9999/coins` endpoint returns coin state
-- 503 response: "refresh is not configured on this host"
-- Coins: `stale: true`, age ~92157 s
+- Nothing in this repository serves, models or tests web9999: there is no route, handler or
+  fixture for `/api/web9999/coins`, so its behaviour cannot be checked from here.
+- What this repository does define is the consumer side: `scripts/coins_check.py` is handed an
+  HTTP status and body, and treats `503` whose body contains "refresh is not configured" as
+  `blocked`. Whatever serves that 503 is outside this repository.
+- Earlier revisions of this checklist recorded a live response (`stale: true`, age ~92157 s).
+  That was one host's observation, not a property of the code, and cannot be reproduced from
+  this repository.
 
 ### Remaining Open Items
 - Full local project mirror (pending computer reachable)
 - Node provisioning on three hosts
-- `--coins-check` coding
-- Pre-deploy gate coding
-- Cron/logrotate setup
-- Recon job scheduling
+- Install `deploy/cron.d/recon-wrapper` and `deploy/logrotate.d/recon-wrapper` on the hosts
+- Supply `scripts/recon_check.py` — the schedule is in place, the checker is not
+- `scripts/explorer_check.py` — the gate's explorer step is `4 NOT RUN` until it exists
+- Hand the coins check a live status/body — the gate supplies neither today
+- Cross-node `id` allocation — the schema has no offset or UUID strategy
+- Kafka Connect: a real 3-node worker config, DLQ/`errors.*` settings, origin filtering as
+  intended rather than `RemoveField`, and JDBC sink primary-key config
+- Make `scripts/apply_consumer.py` and `scripts/x10_push.php` runnable
 - Web9999 shard canvas
 - .env CRLF normalization
 - Rollback rehearsal
