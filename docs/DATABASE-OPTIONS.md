@@ -170,14 +170,13 @@ The two sinks then differ, because the tables differ in kind:
   replication. The cost is divergence — a row deleted on its origin stays in the other nodes'
   ledgers, and reconciliation has to expect that difference instead of treating it as drift.
 
-The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
-record key — which the connector requires for `insert.mode: upsert`, and which
-`delete.enabled` requires in turn. Both sinks set `delete.enabled: true`, so a tombstone becomes a
-`DELETE` by primary key; the source keeps `tombstones.on.delete: true` to emit them. The ledger
-sink keeps `insert.mode: insert`: a propagated delete is applied as a `DELETE`, never as an
-insert of the before-image, so no collision on `ledger_entries.id` arises and an audit row can
-never be overwritten by a re-delivered insert. `sql/schema.sql` carries an `AFTER DELETE` trigger
-so `cached_balance` reverses the amount of a ledger row a propagated delete removes.
+Only the mutable sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
+record key — which the connector requires for `insert.mode: upsert` and which `delete.enabled`
+requires in turn; it also sets `delete.enabled: true`, so its tombstone becomes a `DELETE` by
+primary key. The ledger sink sets neither, and its `insert.mode` stays `insert`: with the
+tombstone dropped before it, `ledger_entries` sees inserts and updates only, so no replicated
+record can overwrite or remove an audit row. `sql/schema.sql` carries an `AFTER DELETE` trigger so
+`cached_balance` still reverses when a ledger row is deleted locally on its origin node.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |
