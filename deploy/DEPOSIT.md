@@ -287,6 +287,19 @@ git status --short      # exits 0 and prints nothing (deploy/secrets.env is igno
 `deploy/`, so the `-C deploy` is what makes them work from the repo root. They exit `0` or `2`
 and print the real code, so check `$?` only when the command was `deploy/deploy`.
 
+## Re-running these checks
+
+`deploy/dry-run.sh` replays the steps that need no operator: it copies this checkout to a
+temporary directory, lays down what the checklist deposits (one connector triple per node,
+the script and doc files, and `deploy/secrets.env` from the example), then runs the checks
+from steps 1, 5, 7, 9 and 10 and the four commands from step 15. It exits `0` when every
+check passes and `install` / `upgrade` / `verify` / `recon` report `4/4/4/0`, `1` when one
+of them does not (leaving the scratch tree and its logs behind for reading), and `2` when
+the harness itself could not run. `NODE=<name>` builds the deposit for another node.
+
+Run it after editing this document or `deploy/bootstrap-deploy.sh`: a claim that stops being
+true fails here instead of on a node.
+
 ## Deliberately not in this deposit
 
 | Path | Why |
@@ -297,6 +310,7 @@ and print the real code, so check `$?` only when the command was `deploy/deploy`
 | `deploy/DEPOSIT.md` | this checklist |
 | `deploy/secrets.env` | untracked by design; holds the only real values |
 | `deploy/secrets.env.example` | already here; touched only if a new key is needed |
+| `deploy/dry-run.sh` | authored here: replays this checklist in a throwaway copy |
 
 ## If the operator's bootstrap/Makefile differ from this repo's
 
