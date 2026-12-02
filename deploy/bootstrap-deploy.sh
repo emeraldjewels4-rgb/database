@@ -555,10 +555,12 @@ cmd_recon() {
 # state of the other two checks.
 #
 # The checks are run here rather than by handing over to scripts/gate.py,
-# because the gate has two readings gate.py cannot express: a check that cannot
-# run is skipped as NOT RUN, and a coins check that finds no timestamp provider
-# at all has not produced a verdict about the node either. The sequence, the
-# commands and the severity order are gate.py's.
+# because the gate has one reading gate.py cannot express: a coins check that
+# finds no timestamp provider at all has not produced a verdict about the node
+# either. A step whose own script is absent goes the other way -- both
+# implementations report it as HARNESS ERROR (2), naming the path, because a 4
+# ranks below a failure and would let the gate pass without the check. The
+# sequence, the commands and the severity order are gate.py's.
 
 # The coins check reports `unreadable-timestamp` both for data it could not
 # parse and for a machine with no timestamp source configured. Only the second
@@ -594,17 +596,22 @@ gate_check() { # label, skip reason (empty when it can run), command...
   codes+=("$(norm "$?")")
 }
 
+gate_harness() { # label, repository-relative script, absolute path looked for
+  note "$1: HARNESS ERROR -- $2 is not in this repository (looked for $3); the gate cannot verify this step, and reporting it as not-run would let the gate pass without it"
+  harnessed+=("$1 ($2 missing)")
+  codes+=("$E_HARNESS")
+}
+
 gate_report() { # rc
-  if [ "${#skipped[@]}" -gt 0 ]; then
-    printf '== gate: %s; skipped: %s ==\n' "$(rc_name "$1")" "${skipped[*]}" >&2
-  else
-    printf '== gate: %s ==\n' "$(rc_name "$1")" >&2
-  fi
+  local extra=
+  [ "${#harnessed[@]}" -gt 0 ] && extra="; harness error: ${harnessed[*]}"
+  [ "${#skipped[@]}" -gt 0 ] && extra="$extra; skipped: ${skipped[*]}"
+  printf '== gate: %s%s ==\n' "$(rc_name "$1")" "$extra" >&2
 }
 
 run_gate() {
   local rc script=$ROOT_DIR/scripts/gate.py
-  local -a codes=() skipped=()
+  local -a codes=() skipped=() harnessed=()
 
   printf '== pre-deploy gate ==\n'
 
@@ -617,19 +624,23 @@ run_gate() {
 
     # The probes look where the checks will run: the repository root, not the
     # directory this wrapper happens to be invoked from.
-    local pytest_reason= explorer_reason= coins_reason=
+    local pytest_reason= explorer_missing= coins_missing=
     ( cd "$ROOT_DIR" && python3 -c 'import pytest' ) >/dev/null 2>&1 || \
       pytest_reason='pytest not installed'
-    [ -f "$ROOT_DIR/scripts/explorer_check.py" ] || explorer_reason='scripts/explorer_check.py missing'
-    [ -f "$ROOT_DIR/scripts/coins_check.py" ] || coins_reason='scripts/coins_check.py missing'
+    [ -f "$ROOT_DIR/scripts/explorer_check.py" ] || \
+      explorer_missing=$ROOT_DIR/scripts/explorer_check.py
+    [ -f "$ROOT_DIR/scripts/coins_check.py" ] || \
+      coins_missing=$ROOT_DIR/scripts/coins_check.py
 
     gate_check selftests "$pytest_reason" python3 -m pytest scripts/test_coins_check.py -v
-    gate_check explorer "$explorer_reason" python3 scripts/explorer_check.py --check
+    if [ -n "$explorer_missing" ]; then
+      gate_harness explorer scripts/explorer_check.py "$explorer_missing"
+    else
+      gate_check explorer '' python3 scripts/explorer_check.py --check
+    fi
 
-    if [ -n "$coins_reason" ]; then
-      note "coins: NOT RUN -- $coins_reason"
-      skipped+=("coins ($coins_reason)")
-      codes+=("$E_NOTRUN")
+    if [ -n "$coins_missing" ]; then
+      gate_harness coins scripts/coins_check.py "$coins_missing"
     else
       local coins_json
       note 'coins: running scripts/coins_check.py --coins-check --json'
@@ -659,9 +670,9 @@ run_gate() {
         bash "$cmd"
         codes+=("$(norm "$?")")
       else
-        note "$cmd: NOT RUN -- not executable"
-        skipped+=("${cmd##*/} (not executable)")
-        codes+=("$E_NOTRUN")
+        note "${cmd##*/}: HARNESS ERROR -- $cmd is missing or not executable; the gate cannot verify this step, and reporting it as not-run would let the gate pass without it"
+        harnessed+=("${cmd##*/} ($cmd missing)")
+        codes+=("$E_HARNESS")
       fi
     done
     rc=$(worst "${codes[@]}")

@@ -306,18 +306,21 @@ What each code means here:
 
   Without `scripts/gate.py` in the checkout the gate falls back to the machine-side commands
   `main` called: `${OPT_SCRIPTS:-/opt/scripts}/{selftest,explorer,coins-check}.sh`, same order,
-  same aggregation, a missing one skipped as `4 NOT RUN`. `OPT_SCRIPTS` exists so
-  `deploy/dry-run.sh` can exercise that branch against a stand-in directory; a real machine
-  leaves it unset.
+  same aggregation, a missing one reported as `2 HARNESS ERROR` naming the path — not skipped as
+  `4 NOT RUN`, which ranks below a failure and would let the gate pass without it.
+  `OPT_SCRIPTS` exists so `deploy/dry-run.sh` can exercise that branch against a stand-in
+  directory; a real machine leaves it unset.
 
-  A check that **cannot run** is skipped as `4 NOT RUN` and named in the gate's summary: that
-  covers `pytest` missing, `scripts/explorer_check.py` or `scripts/coins_check.py` absent, and
-  the coins check finding **no timestamp provider at all** — its `unreadable-timestamp` with
-  `source: null` and no `error`. A machine with no provider has not produced a verdict about
-  the node, so it must not read as a failure. A check that **runs** keeps its own code: a
-  malformed attestation still reports `2`, stale still `1`, an unconfigured refresh still `3`.
-  On this tree nothing can run, so the gate reports `4 NOT RUN` with all three named, and
-  `install` / `upgrade` are unaffected either way at `4`.
+  Two things stay `4 NOT RUN` in both implementations. `pytest` missing skips the selftests step,
+  and the coins check finding **no timestamp provider at all** — its `unreadable-timestamp` with
+  `source: null` and no `error` — is skipped, because a machine with no provider has not produced
+  a verdict about the node and must not read as a failure. A missing check script is not in that
+  set: `scripts/explorer_check.py` or `scripts/coins_check.py` absent is `2 HARNESS ERROR` naming
+  the path, since a step that cannot exist yet is not a step that merely did not run. A check that
+  **runs** keeps its own code: a malformed attestation still reports `2`, stale still `1`, an
+  unconfigured refresh still `3`. On this tree the selftests step and the coins step are skipped
+  as `4` while the absent explorer script makes the gate `2`, and `install` / `upgrade` are
+  unaffected either way at `4`.
 - `4 NOT RUN` on `install`, `upgrade` and `verify` is the pass condition for this checklist:
   the deposit is complete and nothing has run against a node yet. Both documented paths are
   covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.
@@ -370,7 +373,7 @@ be exactly what this document exists to prevent.
 
 | Path | What is here | Who supplies it | Today |
 | --- | --- | --- | --- |
-| `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the working project | the explorer check is skipped as `4 NOT RUN` and named in the gate summary |
+| `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the working project | both gates exit `2 HARNESS ERROR` naming the missing path, so the gate cannot pass without it |
 | `scripts/recon_check.py` | absent (step 7) | operator, from the working project; step 7 states the contract | `recon` reports `3 BLOCKED` and `verify` inherits `3` |
 | `deploy/connectors/source-mariadb.json` | config key `"database.password": "PLACEHOLDER"` | operator, from `CONNECT_SOURCE_DB_PASSWORD` in `deploy/secrets.env`, at registration | a placeholder, so step 5 accepts it; a real value here would be the defect |
 | `deploy/connectors/sink-mutable.json`, `deploy/connectors/sink-ledger.json` | config key `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
