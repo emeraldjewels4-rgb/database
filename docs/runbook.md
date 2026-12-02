@@ -188,6 +188,41 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `/etc/logrotate.d/recon-wrapper`; daily rotation of `/var/log/recon.log`, 7
   kept, compressed, recreated `0640 root adm`.
 
+## Soft Delete (`accounts`, `settings`) — Verified Cases
+
+`deleted_at DATETIME NULL DEFAULT NULL`, NULL meaning live, and a removal being an ordinary
+`UPDATE ... SET deleted_at = NOW()`. Nothing here is on `main` yet; these are the cases that were
+run on MariaDB 11.4.2 while designing it, recorded so they are not re-derived.
+
+1. **Keep the key and revive the row — chosen.** A plain `INSERT` of a key that a soft-deleted
+   row still holds fails with `1062 Duplicate entry`; `INSERT ... ON DUPLICATE KEY UPDATE
+   deleted_at = NULL, ...` leaves exactly one row, live. This is the stack's existing upsert
+   path, so re-creating needs no schema and no new code.
+2. **`UNIQUE (email, deleted_at)` — rejected.** `NULL` is distinct in a unique index, so with
+   `deleted_at` NULL on every live row the constraint stops enforcing and two live rows with the
+   same email are accepted. It also collides when two rows of one key are deleted within the
+   same second.
+3. **`UNIQUE ((IF(deleted_at IS NULL, email, NULL)))` — rejected.** MariaDB has no functional or
+   partial unique index; the statement fails with `1064`.
+
+**Before adding a generated live-key column** (`live_email AS (IF(deleted_at IS NULL, email,
+NULL)) PERSISTENT` plus a unique index on it), check for duplicate live keys first — the `ALTER`
+fails with `1062` if any exist:
+
+```sql
+SELECT email, COUNT(*) AS c FROM accounts
+ WHERE deleted_at IS NULL GROUP BY email HAVING c > 1;
+```
+
+Two conditions come with that option: no duplicate live keys (the query above), and the generated
+column must be stripped from capture — Debezium captures it as an ordinary field, and the sink
+naming it in its `INSERT` stops the task with `1906`. Add it to the source connector's existing
+`RemoveField` list.
+
+The migration's own DDL is guarded (`IF EXISTS` / `IF NOT EXISTS`), so re-running it on a node is
+safe: the repeat cases surface as warnings (`1060` duplicate column, `1061` duplicate key, `1146`
+missing table) and `mysql` still exits `0`.
+
 ## Web9999
 - Nothing in this repository serves, models or tests web9999: there is no route, handler or
   fixture for `/api/web9999/coins`, so its behaviour cannot be checked from here.
