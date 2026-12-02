@@ -97,12 +97,17 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `pk.mode: record_key` and an empty `pk.fields` (every field of the record key), which `upsert`
   requires. Both select their topics with `topics`: the JDBC sink has no `table.whitelist` (that
   is a source-side property). Both apply RegexRouter transforms that strip a `fiatgodx.` prefix.
-- Tombstones are off at the source (`tombstones.on.delete: false`), so no null-value record can
-  reach a sink and neither sink sets `delete.enabled`. The cost is that deletes do not
-  propagate: the source still emits the delete event, which the sinks write like any other
-  record (an `upsert` re-creates the row, an `insert` appends it), and with no tombstone Kafka
-  log compaction never purges that key, so the last record for a deleted row stays in the
-  compacted topic.
+- Tombstones are off at the source (`tombstones.on.delete: false`) and neither sink sets
+  `delete.enabled`, so no tombstone ever reaches a sink. A delete therefore has no effect on the
+  target, and not merely because nothing deletes: Debezium still emits the delete event, and that
+  event carries the deleted row's **before-image**, so each sink writes it like any other record.
+  `sink-mutable.json` (`upsert`) re-creates the row that was just deleted on the source, and
+  `sink-ledger.json` (`insert`) appends a second copy of it. The target keeps rows the source no
+  longer has — a delete makes the two sides differ rather than converge. Compaction would not
+  help either: with no tombstone, the before-image is the last record for that key, so a
+  compacted topic would retain it. That last point is **conditional** — nothing in this
+  repository sets `cleanup.policy` or `delete.retention.ms`, so whether a captured topic is
+  compacted at all is decided outside it.
 - `pk.mode: record_key` needs a non-null record key, so a captured table without a primary key
   fails the sink. `accounts` and `settings` have no recorded definition anywhere — this repository
   has never held one, and neither does `lovewebconnection-cli` — so `sql/schema.sql` deliberately

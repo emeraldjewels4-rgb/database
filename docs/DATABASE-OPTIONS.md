@@ -149,7 +149,11 @@ The sinks select tables through `topics`: the JDBC sink has no `table.whitelist`
 The upserting sink sets `pk.mode: record_key` with an empty `pk.fields` — every field of the
 record key — which the connector requires for `insert.mode: upsert`. Neither sink enables
 `delete.enabled`; instead the source sets `tombstones.on.delete: false`, so no null-value
-tombstone ever reaches a sink.
+tombstone ever reaches a sink. A delete is therefore not applied at the target: the delete event
+still carries the row's before-image, which the sinks write back — the upsert sink re-creates the
+deleted row and the insert sink appends a duplicate of it. Compaction does not rescue this, but
+that half is conditional: it only applies to a compacted topic, and no `cleanup.policy` or
+`delete.retention.ms` is configured in this repository.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |
