@@ -16,8 +16,12 @@ Exit codes:
                    / shard_id not in allowed set
     4  not-run     gate-level only: produced by the gate, never by this script
     64 invalid-usage  bad arguments / invalid input / signature failure
+                   / no attestation secret configured (an empty HMAC key is
+                     publicly computable, so it is refused, not used)
 
 Attestation verification order (first failure wins):
+    0. Secret is present and non-empty (else an empty key would happily
+       verify a forged signature)                  -> 64
     1. Signature (HMAC-SHA256 over canonical JSON)  -> 64
     2. valid_until >= now                            -> 1
     3. merkle_root is 64-char hex                    -> 2
@@ -103,6 +107,19 @@ def verify_attestation(attestation, allowed_shards, secret):
 
     # Step 1: Signature verification (HMAC-SHA256)
     try:
+        # A missing secret must never act as a key: HMAC with b"" is a valid,
+        # publicly computable signature, so every forged attestation would pass.
+        # Refuse to verify instead, so an unset COINS_ATTESTATION_SECRET fails
+        # closed with the usage error rather than accepting the forgery.
+        if secret is None or secret == "" or secret == b"":
+            result["status"] = "invalid-usage"
+            result["exit_code"] = EXIT_USAGE
+            result["error"] = (
+                "attestation secret is not configured; set COINS_ATTESTATION_SECRET "
+                "(an empty HMAC key is refused)"
+            )
+            return EXIT_USAGE, result
+
         canonical = _canonical_attestation_json(shard_id, merkle_root, valid_until)
         key = secret.encode("utf-8") if isinstance(secret, str) else (secret or b"")
         expected_sig = hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
