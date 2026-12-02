@@ -237,7 +237,7 @@ import hmac
 import json
 import time
 
-ATT_SECRET = "test-secret"
+ATT_SECRET = "test-secret-0123456789"  # above MIN_ATTESTATION_SECRET_BYTES (16)
 ATT_SHARD = "shard-9999"
 ATT_ALLOWED = {ATT_SHARD}
 
@@ -362,6 +362,52 @@ class TestAttestationExitCodes:
             assert code == 64
             assert result["status"] == "invalid-usage"
             assert "secret" in result["error"]
+
+    def test_exit_64_whitespace_secret_refused(self, monkeypatch):
+        """A whitespace-only secret is refused, not used as an HMAC key.
+
+        `"   "` is not `""`, so the exact-empty guard let it through: the
+        signature below is what HMAC produces with that key, and it verified as
+        fresh (exit 0) before this guard.
+        """
+        attestation = _attestation()
+        attestation["signature"] = _sign(
+            attestation["shard_id"],
+            attestation["merkle_root"],
+            attestation["valid_until"],
+            secret="   ",
+        )
+
+        for blank in ("   ", "\t\n ", b"   "):
+            code, result = coins_check(
+                attestation=attestation, allowed_shards=ATT_ALLOWED, secret=blank
+            )
+            assert code == 64
+            assert result["status"] == "invalid-usage"
+            assert "whitespace" in result["error"]
+
+        # The deployment path: the same key arriving through the environment.
+        monkeypatch.setenv("COINS_ATTESTATION_SECRET", "   ")
+        code, result = coins_check(attestation=attestation, allowed_shards=ATT_ALLOWED)
+        assert code == 64
+        assert result["status"] == "invalid-usage"
+
+    def test_exit_64_short_secret_refused(self):
+        """A trivially short secret is refused, not used as an HMAC key."""
+        attestation = _attestation()
+        for weak in ("x", "short-key"):  # 1 and 9 bytes, both below the floor
+            attestation["signature"] = _sign(
+                attestation["shard_id"],
+                attestation["merkle_root"],
+                attestation["valid_until"],
+                secret=weak,
+            )
+            code, result = coins_check(
+                attestation=attestation, allowed_shards=ATT_ALLOWED, secret=weak
+            )
+            assert code == 64
+            assert result["status"] == "invalid-usage"
+            assert "too short" in result["error"]
 
     def test_exit_64_secret_env_unset(self, monkeypatch):
         """COINS_ATTESTATION_SECRET unset in the deployment → 64, not a pass."""

@@ -16,12 +16,14 @@ Exit codes:
                    / shard_id not in allowed set
     4  not-run     gate-level only: produced by the gate, never by this script
     64 invalid-usage  bad arguments / invalid input / signature failure
-                   / no attestation secret configured (an empty HMAC key is
-                     publicly computable, so it is refused, not used)
+                   / no usable attestation secret (unset, empty, whitespace-only,
+                     or shorter than 16 bytes: a weak HMAC key is publicly
+                     computable, so it is refused, not used)
 
 Attestation verification order (first failure wins):
-    0. Secret is present and non-empty (else an empty key would happily
-       verify a forged signature)                  -> 64
+    0. Secret is present and usable: not empty, not whitespace-only, and at
+       least 16 bytes (else a weak key would happily verify a forged
+       signature)                                   -> 64
     1. Signature (HMAC-SHA256 over canonical JSON)  -> 64
     2. valid_until >= now                            -> 1
     3. merkle_root is 64-char hex                    -> 2
@@ -59,6 +61,10 @@ DEFAULT_MAX_AGE = 86400  # 24 hours
 # --- Attestation constants ----------------------------------------------------
 ATTESTATION_FIELDS = ("shard_id", "merkle_root", "valid_until", "signature")
 MERKLE_ROOT_HEX_LEN = 64  # 256-bit hex string
+# The documented secret is 32+ random bytes; 16 is the floor beneath which the
+# key is not a secret at all. HMAC with a one-character key is publicly
+# computable, so a weak key would verify signatures anyone can produce.
+MIN_ATTESTATION_SECRET_BYTES = 16
 
 
 def fmt_duration(seconds: int) -> str:
@@ -107,11 +113,13 @@ def verify_attestation(attestation, allowed_shards, secret):
 
     # Step 1: Signature verification (HMAC-SHA256)
     try:
-        # A missing secret must never act as a key: HMAC with b"" is a valid,
+        # A missing or weak secret must never act as a key: HMAC with b"", with
+        # a whitespace-only string, or with a trivially short string is a valid,
         # publicly computable signature, so every forged attestation would pass.
-        # Refuse to verify instead, so an unset COINS_ATTESTATION_SECRET fails
+        # Refuse to verify instead, so an unusable COINS_ATTESTATION_SECRET fails
         # closed with the usage error rather than accepting the forgery.
-        if secret is None or secret == "" or secret == b"":
+        key = secret.encode("utf-8") if isinstance(secret, str) else secret
+        if key is None or key == b"":
             result["status"] = "invalid-usage"
             result["exit_code"] = EXIT_USAGE
             result["error"] = (
@@ -120,8 +128,28 @@ def verify_attestation(attestation, allowed_shards, secret):
             )
             return EXIT_USAGE, result
 
+        if isinstance(key, (bytes, bytearray)):
+            key = bytes(key)
+            if not key.strip():
+                result["status"] = "invalid-usage"
+                result["exit_code"] = EXIT_USAGE
+                result["error"] = (
+                    "attestation secret is whitespace-only; set "
+                    "COINS_ATTESTATION_SECRET to a real key (a whitespace HMAC key "
+                    "is refused)"
+                )
+                return EXIT_USAGE, result
+            if len(key) < MIN_ATTESTATION_SECRET_BYTES:
+                result["status"] = "invalid-usage"
+                result["exit_code"] = EXIT_USAGE
+                result["error"] = (
+                    f"attestation secret is too short ({len(key)} byte{'s' if len(key) != 1 else ''}); "
+                    f"COINS_ATTESTATION_SECRET needs at least "
+                    f"{MIN_ATTESTATION_SECRET_BYTES} bytes of key material"
+                )
+                return EXIT_USAGE, result
+
         canonical = _canonical_attestation_json(shard_id, merkle_root, valid_until)
-        key = secret.encode("utf-8") if isinstance(secret, str) else (secret or b"")
         expected_sig = hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(str(expected_sig), str(signature)):
             result["status"] = "invalid-usage"
