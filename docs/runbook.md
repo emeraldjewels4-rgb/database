@@ -119,6 +119,27 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `apply_consumer.py` suggests what the shape may look like (it names `origin_node` and
   `created_at` immutable and upserts on the record's first column), but that is a hint about the
   contract, not a definition.
+- Deleting a row of `accounts` or `settings` is done with `deleted_at` (NULL = live), added to
+  both tables by `sql/soft-delete.sql`: a guarded, repeatable migration that adds the column and
+  an index on it, and nothing else. It is applied after `sql/schema.sql`, per node; it warns with
+  1146 where the table does not exist yet and with 1060/1061 when re-run, and still exits 0.
+  `ledger_entries` gets no such column.
+  - Why a soft delete rather than the real thing: on this stack a real DELETE is written back as
+    its **before-image** (the tombstone bullet above), so the row returns on the target. An UPDATE
+    of `deleted_at` is an ordinary value record, which the upsert sink already carries to every
+    node — so the delete propagates with no connector change at all.
+  - Every reader filters `deleted_at IS NULL`, on every node. The row itself replicated as data,
+    so the nodes agree; applying the filter on one side only would turn a soft-deleted row into
+    phantom drift.
+  - `deleted_at` must not join `IMMUTABLE_COLUMNS` in `scripts/apply_consumer.py` (`origin_node`,
+    `created_at`). That set is stripped before an apply, so the marker would never be set on a
+    replica.
+  - Uniqueness needs a decision per table, not a blanket rule, and `sql/soft-delete.sql` carries
+    the measured detail: a plain `UNIQUE` key keeps occupying a soft-deleted key (re-insert fails
+    with 1062, so revive with `ON DUPLICATE KEY UPDATE deleted_at = NULL`), while a key that must
+    be reusable needs a generated live-key column plus a unique index on it — and that column has
+    to be stripped from the capture, or the sink fails with 1906. `UNIQUE (key, deleted_at)` does
+    **not** work: NULL is distinct in a unique index, so live duplicates become legal.
 - Still open: `pk.mode: record_key` needs a non-null record key, so a captured table with no
   primary key fails the sink — `accounts` and `settings` have no DDL in this repository, so
   their keys are unverified; no DLQ (`errors.tolerance`,

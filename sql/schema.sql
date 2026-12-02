@@ -27,6 +27,11 @@ CREATE TABLE cached_balance (
 -- table has a primary key -- `pk.mode: record_key` derives the Kafka record key
 -- from it -- so run sql/verify-keys.sql on a node to see the keys it actually
 -- has, and add the real DDL here once it is known.
+--
+-- Their soft-delete column is not here either. `deleted_at` is added to both
+-- tables by sql/soft-delete.sql, a guarded and repeatable migration: it is
+-- kept out of this file because neither table is created here, and the
+-- column cannot be added before the table exists. Apply it after this file.
 
 -- Trigger: maintain cached_balance on each INSERT to ledger_entries
 CREATE TRIGGER balance_after_insert

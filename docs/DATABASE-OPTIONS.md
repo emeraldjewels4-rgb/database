@@ -60,6 +60,11 @@ CREATE TABLE cached_balance (
 -- accounts and settings are not created here: their real columns and keys are
 -- not recorded in this repository and both tables already exist on the nodes.
 -- See sql/verify-keys.sql for the read-only check of their primary keys.
+--
+-- Soft delete for both tables, after sql/schema.sql, on each node:
+--   mysql -h HOST -u scan -p fiatgodx_scan < sql/soft-delete.sql
+-- Adds deleted_at (NULL = live) and an index on it, guarded so it can be
+-- re-run; nothing else about either table is assumed.
 
 -- Create trigger
 CREATE TRIGGER balance_after_insert
@@ -154,6 +159,18 @@ still carries the row's before-image, which the sinks write back — the upsert 
 deleted row and the insert sink appends a duplicate of it. Compaction does not rescue this, but
 that half is conditional: it only applies to a compacted topic, and no `cleanup.policy` or
 `delete.retention.ms` is configured in this repository.
+
+Neither connector file changes for a soft delete. `accounts` and `settings` carry `deleted_at`
+(NULL = live), added by `sql/soft-delete.sql`; deleting a row of either is an `UPDATE` of that
+column, and an update is an ordinary value record, so the upsert sink above propagates it with
+nothing configured differently. A real DELETE is the case described in the previous paragraph —
+its before-image is written back and the row returns. `ledger_entries` has no `deleted_at`: a
+ledger row records that money moved and is corrected by a reversal entry, not hidden. Readers
+filter `deleted_at IS NULL` on every node; `deleted_at` must stay out of `IMMUTABLE_COLUMNS` in
+`scripts/apply_consumer.py`, or the marker is stripped before the apply and never reaches a
+replica. Unique keys are a per-table decision — a plain `UNIQUE` key keeps blocking a
+soft-deleted value, so either revive the row or, where the key must be reusable, add a generated
+live-key column and index that, with the two conditions `sql/soft-delete.sql` sets out.
 
 ## Exit-Code Convention
 | Code | Meaning | Severity |
