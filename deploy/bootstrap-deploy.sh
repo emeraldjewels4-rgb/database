@@ -17,8 +17,13 @@
 # 'update' is not a mode here: per the README it is 'make upgrade', which
 # re-applies config and restarts only the affected connector.
 #
+#   bootstrap-deploy.sh gate              the pre-deploy gate on its own, no
+#                                        node: selftests, explorer, coins,
+#                                        highest severity wins
+#
 # 'verify' and 'recon' exist only so that 'make verify' / 'make recon' have one
-# implementation to call. They are not separate operator procedures.
+# implementation to call. They are not separate operator procedures, and 'gate'
+# is a property of the machine rather than of a node.
 #
 # Exit codes (README, "Exit codes"), shared with every other check in the
 # bundle: 0 PASS, 1 FAIL, 2 HARNESS ERROR, 3 BLOCKED, 4 NOT RUN, 64 usage.
@@ -360,10 +365,11 @@ cmd_deploy() {
 
   printf '== %s node %s ==\n' "$MODE" "$NODE"
 
-  # The pre-deploy gate comes before anything that touches a node. A gate that
-  # ran and failed (1/2/3/64) stops the deploy with its own code; 0 proceeds,
-  # and 4 NOT RUN proceeds too, because a gate that is not deposited has not
-  # failed and its absence is reported in the final summary instead.
+  # The pre-deploy gate comes first, as it did in main's bootstrap-deploy.sh,
+  # before anything that touches a node. Its code stops the deploy when a check
+  # ran and failed (1/2/3/64); 0 and 4 proceed, because 4 means nothing failed
+  # -- either the gate is not deposited or the checks that could not run were
+  # skipped, and the gate's summary names them.
   run_gate
   rc=$?
   case $rc in
@@ -513,96 +519,100 @@ cmd_recon() {
 
 # -------------------------------------------------------- pre-deploy gate
 
-# The pre-deploy gate is main's: selftests, then the explorer check, then the
-# coins check, with the highest-severity child code as the result. Its
-# implementation is scripts/gate.py in this repository; when that file is not
-# here, the machine-side commands the earlier bootstrap-deploy.sh called
-# (/opt/scripts/*.sh) are used instead, and with neither present the gate
-# reports NOT RUN (4).
+# main's bootstrap-deploy.sh ran the gate as three sequential calls under
+# `set -e`: selftests, then the explorer check, then the coins check, stopping
+# at the first failure. The sequence and the highest-severity result are kept;
+# the short-circuit is deliberately dropped, so one failure does not hide the
+# state of the other two checks. A check that cannot run at all (pytest not
+# installed, its script absent) is skipped and reported as NOT RUN, and is named
+# in the summary; a check that runs keeps its own code.
+#
+# scripts/gate.py is the project's implementation of the sequence and is used
+# whenever all three checks are runnable. The wrapper runs them itself only to
+# add the skip behaviour gate.py does not have.
+
+gate_check() { # label, skip reason (empty when it can run), command...
+  local label=$1 reason=$2
+  shift 2
+
+  if [ -n "$reason" ]; then
+    note "$label: NOT RUN -- $reason"
+    skipped+=("$label ($reason)")
+    codes+=("$E_NOTRUN")
+    return
+  fi
+  note "$label: running $*"
+  ( cd "$ROOT_DIR" && "$@" )
+  codes+=("$(norm "$?")")
+}
+
+gate_report() { # rc
+  if [ "${#skipped[@]}" -gt 0 ]; then
+    printf '== gate: %s; skipped: %s ==\n' "$(rc_name "$1")" "${skipped[*]}" >&2
+  else
+    printf '== gate: %s ==\n' "$(rc_name "$1")" >&2
+  fi
+}
+
 run_gate() {
-  local script=$ROOT_DIR/scripts/gate.py code cmd rc
+  local rc script=$ROOT_DIR/scripts/gate.py
   local -a codes=() skipped=()
 
   printf '== pre-deploy gate ==\n'
 
   if [ -f "$script" ]; then
     if ! command -v python3 >/dev/null 2>&1; then
-      blocked 'python3 is missing; cannot run scripts/gate.py'
-      printf '== gate: %s ==\n' "$(rc_name "$E_BLOCKED")" >&2
+      blocked 'python3 is missing; cannot run the gate'
+      gate_report "$E_BLOCKED"
       return "$E_BLOCKED"
     fi
 
-    # A check that cannot run is NOT RUN (4) and is named in the summary; a
-    # check that runs keeps its own code, so a failure still blocks the deploy.
-    local have_pytest=0 have_explorer=0 have_coins=0
-    python3 -c 'import pytest' >/dev/null 2>&1 && have_pytest=1
-    [ -f "$ROOT_DIR/scripts/explorer_check.py" ] && have_explorer=1
-    [ -f "$ROOT_DIR/scripts/coins_check.py" ] && have_coins=1
+    # The probes look where the checks will run: the repository root, not the
+    # directory this wrapper happens to be invoked from.
+    local pytest_reason= explorer_reason= coins_reason=
+    ( cd "$ROOT_DIR" && python3 -c 'import pytest' ) >/dev/null 2>&1 || \
+      pytest_reason='pytest not installed'
+    [ -f "$ROOT_DIR/scripts/explorer_check.py" ] || explorer_reason='scripts/explorer_check.py missing'
+    [ -f "$ROOT_DIR/scripts/coins_check.py" ] || coins_reason='scripts/coins_check.py missing'
 
-    if [ "$have_pytest$have_explorer$have_coins" = 111 ]; then
-      # Every check is runnable: gate.py is the single implementation of the
-      # sequence and the aggregation.
+    if [ -z "$pytest_reason$explorer_reason$coins_reason" ]; then
       ( cd "$ROOT_DIR" && python3 scripts/gate.py )
       rc=$(norm "$?")
-      printf '== gate: %s ==\n' "$(rc_name "$rc")" >&2
+      gate_report "$rc"
       return "$rc"
     fi
 
-    # Something is missing, so run what can run -- the commands and the
-    # severity order below mirror scripts/gate.py -- and carry the rest as 4.
-    if [ "$have_pytest" = 1 ]; then
-      note 'selftests: running pytest on scripts/test_coins_check.py'
-      ( cd "$ROOT_DIR" && python3 -m pytest scripts/test_coins_check.py -q )
-      codes+=("$(norm "$?")")
-    else
-      note 'selftests: NOT RUN -- pytest is not installed'
-      skipped+=('selftests (pytest not installed)')
-      codes+=("$E_NOTRUN")
-    fi
-
-    if [ "$have_explorer" = 1 ]; then
-      note 'explorer: running scripts/explorer_check.py --check'
-      ( cd "$ROOT_DIR" && python3 scripts/explorer_check.py --check )
-      codes+=("$(norm "$?")")
-    else
-      note 'explorer: NOT RUN -- scripts/explorer_check.py is not in this repository'
-      skipped+=('explorer (scripts/explorer_check.py missing)')
-      codes+=("$E_NOTRUN")
-    fi
-
-    if [ "$have_coins" = 1 ]; then
-      note 'coins: running scripts/coins_check.py --coins-check'
-      ( cd "$ROOT_DIR" && python3 scripts/coins_check.py --coins-check )
-      codes+=("$(norm "$?")")
-    else
-      note 'coins: NOT RUN -- scripts/coins_check.py is not in this repository'
-      skipped+=('coins (scripts/coins_check.py missing)')
-      codes+=("$E_NOTRUN")
-    fi
+    gate_check selftests "$pytest_reason" python3 -m pytest scripts/test_coins_check.py -q
+    gate_check explorer "$explorer_reason" python3 scripts/explorer_check.py --check
+    gate_check coins "$coins_reason" python3 scripts/coins_check.py --coins-check
 
     rc=$(worst "${codes[@]}")
-    printf '== gate: %s; skipped: %s ==\n' "$(rc_name "$rc")" "${skipped[*]}" >&2
+    gate_report "$rc"
     return "$rc"
   fi
 
+  # No gate.py in this checkout: fall back to the machine-side commands main's
+  # bootstrap-deploy.sh called, with the same sequence and aggregation.
   if [ -x /opt/scripts/selftest.sh ]; then
+    local cmd
     for cmd in /opt/scripts/selftest.sh /opt/scripts/explorer.sh /opt/scripts/coins-check.sh; do
       if [ -x "$cmd" ]; then
+        note "$cmd: running"
         bash "$cmd"
-        code=$(norm "$?")
+        codes+=("$(norm "$?")")
       else
         note "$cmd: NOT RUN -- not executable"
-        code=$E_NOTRUN
+        skipped+=("${cmd##*/} (not executable)")
+        codes+=("$E_NOTRUN")
       fi
-      codes+=("$code")
     done
     rc=$(worst "${codes[@]}")
-    printf '== gate: %s ==\n' "$(rc_name "$rc")" >&2
+    gate_report "$rc"
     return "$rc"
   fi
 
   note 'gate: NOT RUN -- neither scripts/gate.py nor /opt/scripts/selftest.sh is present'
-  printf '== gate: %s ==\n' "$(rc_name "$E_NOTRUN")" >&2
+  gate_report "$E_NOTRUN"
   return "$E_NOTRUN"
 }
 
