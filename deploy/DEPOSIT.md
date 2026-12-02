@@ -40,7 +40,7 @@ the value column on the operator's machine only; do not write values into this f
 | Source DB endpoint per node | `deploy/secrets.env` (`CONNECT_SOURCE_DB_*`) | `connectors/source-mariadb-<node>.json` | |
 | Sink DB endpoints | `deploy/secrets.env` (`CONNECT_SINK_DB_*`) | `connectors/sink-<node>-mutable.json`, `connectors/sink-<node>-ledger.json` | |
 | x10 endpoint | `deploy/secrets.env` (`X10_*`) | `scripts/x10_push.php` | |
-| Recon cadence in minutes | `deploy/secrets.env` (`RECON_SCHEDULE_MINS`) | `scripts/cron/recon-wrapper.sh`, crontab entry. The example file ships `15`; confirm that is the value in use | |
+| Recon cadence in minutes | `deploy/secrets.env` (`RECON_SCHEDULE_MINS`) | `scripts/cron/recon-wrapper.sh`; the crontab entry that calls it is machine-side, not in this deposit. The example file ships `15`; confirm that is the value in use | |
 | Host/port matrix and which host may reach which | `docs/runbook.md` | everything above | |
 
 Key names in the table are the ones already in `deploy/secrets.env.example`; if the working
@@ -150,15 +150,59 @@ so it reads `0` even when the count is wrong.
 ### 9. `scripts/cron/recon-wrapper.sh`
 
 - [ ] Copy from the working project.
-- [ ] `chmod +x` it; it is invoked from cron.
-- [ ] Check: reads `RECON_SCHEDULE_MINS` from `deploy/secrets.env`, logs to the path that
-      `scripts/logrotate/recon` rotates, and preserves `recon_check.py`'s exit code.
+- [ ] `chmod +x` it; cron needs the execute bit. Check: `test -x scripts/cron/recon-wrapper.sh`
+      exits `0`.
+- [ ] Check: it reaches `deploy/secrets.env` without depending on the working directory. cron
+      starts the job in the invoking user's home, so a path resolved from the cwd fails there.
+      Run it from somewhere else and compare its code with recon's own:
+
+      ```sh
+      repo=$(pwd)                                              # from the repo root
+      python3 scripts/recon_check.py; echo "recon alone: $?"
+      ( cd / && "$repo/scripts/cron/recon-wrapper.sh" ); echo "wrapper: $?"
+      ```
+
+      The two codes must match, and stderr must not report that the secrets file could not be
+      read. A wrapper that sources `deploy/secrets.env` relative to its cwd prints exactly that
+      when it is run this way, and then dies under `set -u` or runs with no cadence.
+- [ ] Check: it logs by redirection, or sets `pipefail` before any pipe. A plain `| tee` or
+      `| cat` on the recon call returns the logger's `0`, never recon's code:
+
+      ```sh
+      grep -nE '\|[[:space:]]*(tee|cat)' scripts/cron/recon-wrapper.sh
+      ```
+
+      Expect no match, or a match preceded by `set -o pipefail`.
+- [ ] cron discards the job's exit code, so preserving it matters for manual runs and for
+      anything the operator wraps around the job — not for cron reacting to `1` or `3`.
 
 ### 10. `scripts/logrotate/recon`
 
 - [ ] Copy from the working project.
-- [ ] Check: its log path is the same one step 9 writes to, and the rotation owner matches the
-      user cron runs as.
+- [ ] Check: the config rotates the same path the wrapper writes. Read both and compare the
+      strings:
+
+      ```sh
+      grep -nE '^[^#]*/.*\.log' scripts/logrotate/recon
+      grep -nE '/.*\.log' scripts/cron/recon-wrapper.sh
+      ```
+
+      The path has to be identical. Compare it here rather than waiting for rotation: a
+      `missingok` line turns a typo into a rotation that silently never happens, instead of an
+      error you would notice.
+- [ ] Check: the owner the config names is the user cron will run the wrapper as. Run the
+      wrapper once as that user, then read the log's owner:
+
+      ```sh
+      sudo -u <cron user> /absolute/path/to/scripts/cron/recon-wrapper.sh
+      stat -c '%U:%G' /path/from/the/logrotate/config
+      ```
+
+      If the config has an `su user group` line, both must name that same user, or rotation
+      fails and the log grows unchecked. Without `su`, logrotate runs as root and can rotate a
+      file owned by anyone, so only the path has to be right.
+- [ ] The crontab entry that calls the wrapper is machine-side, not part of this deposit;
+      whatever user it names is the user these two steps agree with.
 
 ### 11. `kafka-connect/OriginNodePredicate.java`
 
