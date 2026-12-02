@@ -29,6 +29,10 @@ on:
         type: string
         default: ""
 
+permissions:
+  contents: read
+  checks: write
+
 # The runner image is pinned to an explicit OS version for the same goal as the
 # action pins: keep CI from changing on its own. `ubuntu-latest` is a moving
 # label -- GitHub migrated it from 24.04 to 26.04 in November 2026, which
@@ -90,3 +94,37 @@ jobs:
 
           echo ""
           echo "All shared files are byte-identical. ✓"
+
+      # A dispatch runs on the selected ref, usually main, so its own check is
+      # attached there. When ref points at a PR head, mirror the job's result
+      # onto that commit so the PR's checks show the comparison too.
+      - name: Report the conclusion on the requested ref
+        if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.ref != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_REF: ${{ github.event.inputs.ref }}
+          JOB_STATUS: ${{ job.status }}
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          # The checkout resolved the branch, tag or SHA, so HEAD is the exact
+          # commit the comparison read.
+          head_sha=$(git -C this-repo rev-parse --verify HEAD)
+          case "$JOB_STATUS" in
+            success) conclusion=success ;;
+            failure) conclusion=failure ;;
+            cancelled) conclusion=cancelled ;;
+            *) conclusion=neutral ;;
+          esac
+
+          jq -n \
+            --arg name "check-byte-identity" \
+            --arg head_sha "$head_sha" \
+            --arg conclusion "$conclusion" \
+            --arg details_url "$DETAILS_URL" \
+            --arg title "Byte identity: $conclusion" \
+            --arg summary "Dispatched byte-identity check for $TARGET_REF at $head_sha." \
+            '{name: $name, head_sha: $head_sha, status: "completed", conclusion: $conclusion, details_url: $details_url, output: {title: $title, summary: $summary}}' \
+            | gh api --method POST "repos/$GH_REPO/check-runs" --input -
