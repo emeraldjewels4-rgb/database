@@ -1,0 +1,56 @@
+# Actions are pinned to the commit each release tag points at, never to the tag.
+# A tag like @v5 is a moving pointer: it can be re-pointed, and it silently
+# changed runtime on us (v4 targeted Node 20, which GitHub now warns about and
+# runs on Node 24 anyway). Pinning the commit keeps CI from shifting under the
+# repository; the version each commit corresponds to is named beside it.
+
+name: PHP syntax
+
+# scripts/x10_push.php shipped with a duplicated open tag and a JSON fragment
+# past its closing brace. Nothing in the repository parsed PHP, so both defects
+# reached main unnoticed. This is the only check that reads those files as PHP.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: php-syntax-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: php -l scripts/*.php
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      # actions/checkout v5.1.0 — node24, so the Node 20 deprecation warning is
+      # gone. Needs runner 2.327.1 or later, which ubuntu-latest is.
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
+      # One bad file must fail the job, but not hide the others: php -l stops at
+      # the first parse error inside a file, so the loop records a failure and
+      # keeps going, then exits non-zero if any file did not parse.
+      - name: Lint every scripts/*.php
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          files=(scripts/*.php)
+          if ((${#files[@]} == 0)); then
+            echo "No PHP files in scripts/"
+            exit 0
+          fi
+          php --version | head -1
+          status=0
+          for f in "${files[@]}"; do
+            if ! php -l "$f"; then
+              status=1
+            fi
+          done
+          exit "$status"
