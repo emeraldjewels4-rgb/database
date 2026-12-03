@@ -66,6 +66,10 @@ checklist.
 
 - [ ] On the machine that runs the deploys: `cp deploy/secrets.env.example deploy/secrets.env`
       (exits `0`).
+- [ ] Values are trimmed when read: surrounding whitespace and one layer of matching quotes are
+      removed. `MYSQL_PASSWORD=""` and `MYSQL_PASSWORD='   '` are therefore blank and fail
+      preflight as empty, not a two- or three-character secret; a quote that is not a wrapping
+      pair, as in `abc"def`, is kept.
 - [ ] **One node, or values genuinely shared by every node:** fill the bare keys as the example
       lists them. No suffixes; this file is complete as-is.
 - [ ] **More than one node:** for each node, write its per-node groups as `<KEY>__<SUFFIX>`,
