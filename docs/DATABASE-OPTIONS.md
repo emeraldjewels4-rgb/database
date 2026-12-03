@@ -8,7 +8,9 @@ CREATE DATABASE fiatgodx_scan;
 -- Create user
 CREATE USER 'scan'@'%' IDENTIFIED BY 'strong_password';
 
--- Grants
+-- Grants. This account reads and writes rows but holds no DELETE and no DROP,
+-- so it cannot run the ledger guard check in "DB Verify" below: that check
+-- needs an account granted DELETE (and INSERT) on ledger_entries.
 GRANT SELECT, INSERT, UPDATE ON fiatgodx_scan.* TO 'scan'@'%';
 GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'scan'@'%';
 FLUSH PRIVILEGES;
@@ -53,8 +55,19 @@ SELECT TRIGGER_NAME, EVENT_MANIPULATION, ACTION_TIMING
  WHERE TRIGGER_SCHEMA = DATABASE()
    AND EVENT_OBJECT_TABLE = 'ledger_entries';
 
--- Verify the ledger guard fires: this must fail with SQLSTATE 45000
-DELETE FROM fiatgodx_scan.ledger_entries LIMIT 1;
+-- Verify the ledger guard fires. Two things defeat the obvious form of this
+-- check: the guard is row-level, so a DELETE that reaches no row succeeds and
+-- fires nothing (on an empty table it verifies nothing); and the `scan` user
+-- above has no DELETE, so its DELETE is refused by the grant check before the
+-- trigger runs. Run the probe as an account holding INSERT and DELETE on the
+-- table (a node's admin account will do), interactively, so the ROLLBACK still
+-- runs after the expected failure:
+BEGIN;
+INSERT INTO fiatgodx_scan.ledger_entries (origin_node, amount, timestamp)
+VALUES ('linux', 0.0000, NOW());
+DELETE FROM fiatgodx_scan.ledger_entries WHERE id = LAST_INSERT_ID();
+-- must fail with SQLSTATE 45000; if it succeeds the trigger is missing
+ROLLBACK;  -- also undoes the probe row and its cached_balance update
 ```
 
 ## Per-Node Commands (for each of 3 hosts)
