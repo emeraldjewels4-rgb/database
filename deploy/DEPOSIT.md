@@ -66,6 +66,10 @@ checklist.
 
 - [ ] On the machine that runs the deploys: `cp deploy/secrets.env.example deploy/secrets.env`
       (exits `0`).
+- [ ] Values are trimmed when read: surrounding whitespace and one layer of matching quotes are
+      removed. `MYSQL_PASSWORD=""` and `MYSQL_PASSWORD='   '` are therefore blank and fail
+      preflight as empty, not a two- or three-character secret; a quote that is not a wrapping
+      pair, as in `abc"def`, is kept.
 - [ ] **One node, or values genuinely shared by every node:** fill the bare keys as the example
       lists them. No suffixes; this file is complete as-is.
 - [ ] **More than one node:** for each node, write its per-node groups as `<KEY>__<SUFFIX>`,
@@ -97,15 +101,28 @@ as well.
 - [ ] Check: contains the create / user / grant / ingest / refresh / verify commands, and no
       password literals — commands read their credentials from `deploy/secrets.env`. The copy in
       this repository carries the placeholder `'strong_password'`, which the operator replaces;
-      see "Gaps in the deposit as it stands".
+      see "Gaps in the deposit as it stands". `deploy/dry-run.sh` replays this check: it passes
+      only while every `IDENTIFIED BY` value is that named placeholder (`strong_password`, or
+      `PASSWORD` as the runbook uses) and the page still carries the create/user/grant/ingest/
+      refresh/verify commands; a different literal or a missing command fails the replay.
 
 ### 3. `sql/schema.sql`
 
 - [ ] Copy from the working project.
 - [ ] Check: defines the insert-only `ledger_entries` table and the trigger-maintained
-      `cached_balance` (the two objects the README names). No `DROP TABLE`, no data values.
+      `cached_balance` (the two objects the README names), with `balance_after_insert` and
+      `ledger_entries_no_delete` — the second refuses a DELETE of a row it matches — and no
+      `balance_after_delete`.
+      No `DROP TABLE`, no data values, and no definition for `accounts`/`settings` — their keys
+      are unrecorded, so `sql/verify-keys.sql` reports them instead of a guessed schema.
 - [ ] Note whether this file is install-only or also carries the additive upgrade statements;
       `upgrade` runs schema-only, so the upgrade path must be additive.
+- [ ] Apply `sql/soft-delete.sql` immediately after it, in both `install` and `upgrade`. That file
+      is **not** part of the deposit — it is written in this repository — and it adds only
+      `deleted_at` plus one index to each of `accounts` and `settings`. Its statements are guarded
+      (`ALTER TABLE IF EXISTS`, `ADD COLUMN IF NOT EXISTS`, `ADD KEY IF NOT EXISTS`), so a node
+      that has neither table, or that already ran it, applies it cleanly and reports the repeat
+      cases as warnings (`1060`, `1061`, `1146`) with `mysql` still exiting `0`.
 
 ### 4. `deploy/connect-distributed.properties`
 
@@ -121,9 +138,19 @@ files are written per node, and preflight prefers the per-node file when both ex
 
 - [ ] `deploy/connectors/source-mariadb.json` (or `source-mariadb-<node>.json`) — Debezium source.
 - [ ] `deploy/connectors/sink-mutable.json` (or `sink-<node>-mutable.json`) — JDBC sink, mutable tables.
-- [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only ledger.
+- [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only
+      ledger. It sets no `delete.enabled` and no `pk.mode`, and its unwrap drops delete events, so
+      a delete never reaches a ledger row — and `sql/schema.sql`'s `ledger_entries_no_delete`
+      trigger refuses a DELETE of a row it matches at the database as well.
 - [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
       would use (upgrade re-registers under the same names).
+- [ ] Check: both sinks list `unwrap` first in `transforms`, with
+      `transforms.unwrap.type=io.debezium.transforms.ExtractNewRecordState` and
+      `delete.handling.mode=drop`. Without the unwrap a sink receives the change-event envelope,
+      not a row. Then check that neither sink sets `delete.enabled`, that the mutable sink sets
+      `drop.tombstones=true`, and that the source keeps `tombstones.on.delete=false`:
+      `accounts`/`settings` removals travel as a `deleted_at` update from `sql/soft-delete.sql`,
+      and a hard delete is dropped at the sink. The ledger sink also sets no `pk.mode`.
 - [ ] Check: each node's `origin_node` comes from the operator, not from this repository. It is
       the node's name, recorded in `docs/runbook.md` and carried by the source connector at
       registration so `OriginNodePredicate` can decide on it. The committed source has no
@@ -146,19 +173,26 @@ count is wrong.
 - [ ] Check: distinguishes mutable from insert-only tables (that is its whole job per README),
       reads connection details from the environment, no hardcoded credentials.
 
-### 7. `scripts/recon_check.py` — operator-supplied
+### 7. `scripts/recon_check.py`
 
-This file is **supplied by the operator from the working project; it is not part of this
-skeleton and is not written here.** Two copies are involved:
+It is written in this repository, against the contract below. Two copies are still involved:
 
 - `scripts/recon_check.py` in this repository — what `deploy/deploy recon` (and therefore
   `verify`) runs.
 - `/usr/local/bin/recon_check.py` on the machine — the wrapper's default `RECON_CHECK`, run
-  hourly from cron, overridable with `RECON_CHECK`.
+  hourly from cron, overridable with `RECON_CHECK`. Copy it there and `chmod +x` before enabling
+  the cron entry; the wrapper requires the installed file to be executable.
 
-Until it is supplied, `recon` reports `3 BLOCKED` and `verify` inherits `3`: a reconciliation
-that never read anything is not a pass, and `3` outranks `4` on the ladder, so a deposit that
-has not run its checker cannot report the checklist's pass condition.
+`recon` reports `2 HARNESS ERROR`, and `verify` inherits it, when the check cannot start: no
+`RECON_HOST`/`RECON_TOKEN`, no `mysql`/`mariadb` client on the machine. It reports `3 BLOCKED`
+when a node cannot be read — a rejected credential, an unreachable endpoint, or a captured table
+without `deleted_at` — and `4 NOT RUN` when there is one node only or the table is not there yet.
+A reconciliation that never read anything is not a pass, and both `2` and `3` outrank `4` on the
+ladder, so a deposit that never ran its checker cannot report the checklist's pass condition.
+
+The inputs it reads — `RECON_HOST` as a comma-separated `host[:port]` list, `RECON_TOKEN`,
+optional `RECON_NODE`, and the `RECON_USER`/`RECON_DATABASE`/`RECON_WINDOW_HOURS` defaults — are
+stated at the top of the file.
 
 What it must do — the contract, not an implementation:
 
@@ -167,6 +201,23 @@ What it must do — the contract, not an implementation:
       insert-only `ledger_entries`, trigger-maintained `cached_balance`): each node's ledger
       entries against the others over the same window, reporting divergence with counts per node
       pair. The window, tables and join keys belong to the working project.
+- [ ] Compare `accounts` and `settings` as well, once `sql/soft-delete.sql` is applied: each
+      node's **live key set** — the primary key of every row where `deleted_at IS NULL` — and a
+      digest per key over the compared columns. A key live on one node and absent on the other is
+      drift. Which columns are the key comes from `sql/verify-keys.sql` on the node, not from a
+      list here: neither table's DDL is recorded in this repository.
+- [ ] Put the `deleted_at IS NULL` filter in **each node's own read**, in the query that snapshots
+      that node — on every node, not only the one `RECON_NODE` names. A soft delete replicates as
+      an ordinary `UPDATE` and the row still exists everywhere, so filtering one side reports it
+      as missing for as long as it stays deleted, while filtering only in the comparison hides a
+      delete that reached one node and not the other. Leave `deleted_at` out of the digest (it is
+      `NULL` on both sides under the filter) and leave deleted keys out of the comparison; at most
+      report them, and never as drift. `COUNT(*)` without the predicate is not a comparison — it
+      counts deliberately hidden rows.
+- [ ] Report `3 BLOCKED` when a node's read fails with `1054 Unknown column 'deleted_at'` — that
+      node never had `sql/soft-delete.sql` applied, so it cannot be read the way a live reader
+      reads it. It is a missing prerequisite, not `1` drift and not `2`: a node that was not read
+      must never reach `0`.
 - [ ] Take its inputs from the environment, with **no positional arguments** on either path.
       `/etc/recon/config` (override: `RECON_CONFIG`) supplies `RECON_HOST` and `RECON_TOKEN` and is
       sourced with `set -a`, so the child inherits them; `deploy/deploy recon NODE=<node>` sources
@@ -302,18 +353,21 @@ What each code means here:
 
   Without `scripts/gate.py` in the checkout the gate falls back to the machine-side commands
   `main` called: `${OPT_SCRIPTS:-/opt/scripts}/{selftest,explorer,coins-check}.sh`, same order,
-  same aggregation, a missing one skipped as `4 NOT RUN`. `OPT_SCRIPTS` exists so
-  `deploy/dry-run.sh` can exercise that branch against a stand-in directory; a real machine
-  leaves it unset.
+  same aggregation, a missing one reported as `2 HARNESS ERROR` naming the path — not skipped as
+  `4 NOT RUN`, which ranks below a failure and would let the gate pass without it.
+  `OPT_SCRIPTS` exists so `deploy/dry-run.sh` can exercise that branch against a stand-in
+  directory; a real machine leaves it unset.
 
-  A check that **cannot run** is skipped as `4 NOT RUN` and named in the gate's summary: that
-  covers `pytest` missing, `scripts/explorer_check.py` or `scripts/coins_check.py` absent, and
-  the coins check finding **no timestamp provider at all** — its `unreadable-timestamp` with
-  `source: null` and no `error`. A machine with no provider has not produced a verdict about
-  the node, so it must not read as a failure. A check that **runs** keeps its own code: a
-  malformed attestation still reports `2`, stale still `1`, an unconfigured refresh still `3`.
-  On this tree nothing can run, so the gate reports `4 NOT RUN` with all three named, and
-  `install` / `upgrade` are unaffected either way at `4`.
+  Two things stay `4 NOT RUN` in both implementations. `pytest` missing skips the selftests step,
+  and the coins check finding **no timestamp provider at all** — its `unreadable-timestamp` with
+  `source: null` and no `error` — is skipped, because a machine with no provider has not produced
+  a verdict about the node and must not read as a failure. A missing check script is not in that
+  set: `scripts/explorer_check.py` or `scripts/coins_check.py` absent is `2 HARNESS ERROR` naming
+  the path, since a step that cannot exist yet is not a step that merely did not run. A check that
+  **runs** keeps its own code: a malformed attestation still reports `2`, stale still `1`, an
+  unconfigured refresh still `3`. On this tree the selftests step and the coins step are skipped
+  as `4` while the absent explorer script makes the gate `2`, and `install` / `upgrade` are
+  unaffected either way at `4`.
 - `4 NOT RUN` on `install`, `upgrade` and `verify` is the pass condition for this checklist:
   the deposit is complete and nothing has run against a node yet. Both documented paths are
   covered — `install` for a fresh node, `upgrade` for an existing one, schema-only.
@@ -331,9 +385,12 @@ What each code means here:
 - `1 FAIL` means a step or check ran and failed. No step is implemented yet, so if you see it,
   read the step output before trusting it.
 - `recon` reads the node, not the deposit: it skips preflight, so it never checks whether the
-  files above are present. `3 BLOCKED` means `scripts/recon_check.py` is not in this repository
-  (the message names it) or that `python3` is missing; no report was read either way. Once the
-  checker is deposited, `0` is a clean report and `1` is drift on the node. That `3` is why
+  files above are present. `2 HARNESS ERROR` means the check could not start: no
+  `RECON_HOST`/`RECON_TOKEN` in its config, or no `python3`/`mysql`/`mariadb` on the machine.
+  `3 BLOCKED` means it started and a node could not be read: a rejected credential, an unreachable
+  endpoint, or a captured table without `deleted_at`. No report was read either way. `0` is a
+  clean report, `1` is drift on the node, and `4` means one node or a table that is not there yet.
+  That code is why
   `verify` reports `3` here rather than `4`: recon's code is folded in, and `3` outranks `4`,
   so a deposit whose read-only check never ran cannot show the pass condition.
 
@@ -366,12 +423,12 @@ be exactly what this document exists to prevent.
 
 | Path | What is here | Who supplies it | Today |
 | --- | --- | --- | --- |
-| `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the working project | the explorer check is skipped as `4 NOT RUN` and named in the gate summary |
-| `scripts/recon_check.py` | absent (step 7) | operator, from the working project; step 7 states the contract | `recon` reports `3 BLOCKED` and `verify` inherits `3` |
+| `scripts/explorer_check.py` | absent, though `scripts/gate.py` runs it and the README's gate names it | the working project | both gates exit `2 HARNESS ERROR` naming the missing path, so the gate cannot pass without it |
+| `scripts/recon_check.py` | present (step 7), but not installed on any machine | operator: copy to `/usr/local/bin` and `chmod +x`, then set `RECON_HOST`/`RECON_TOKEN` in `/etc/recon/config` | until the config exists, `recon` reports `2 HARNESS ERROR` (its vars are empty) and `verify` inherits `2` |
 | `deploy/connectors/source-mariadb.json` | config key `"database.password": "PLACEHOLDER"` | operator, from `CONNECT_SOURCE_DB_PASSWORD` in `deploy/secrets.env`, at registration | a placeholder, so step 5 accepts it; a real value here would be the defect |
 | `deploy/connectors/sink-mutable.json`, `deploy/connectors/sink-ledger.json` | config key `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
 | `deploy/connectors/source-mariadb.json` | no `origin_node`; the `dropOrigin` transform *removes* the field (`RemoveField$SPECIFIED`) instead of dropping other nodes' events | operator, per node, recorded in `docs/runbook.md` | step 5 checks the registration rather than the file; `OriginNodePredicate` cannot act until the transform is reconciled upstream |
-| `docs/DATABASE-OPTIONS.md`, section "DB Create / User / Grant" | `CREATE USER … IDENTIFIED BY 'strong_password'` | operator, from the database user they create | step 2 flags the literal |
+| `docs/DATABASE-OPTIONS.md`, section "DB Create / User / Grant" | `CREATE USER … IDENTIFIED BY 'strong_password'` | operator, from the database user they create | `deploy/dry-run.sh` step 2 accepts only that named placeholder; any other `IDENTIFIED BY` literal fails the replay |
 | `docs/DATABASE-OPTIONS.md`, section "Kafka Connect Commands" | the connector JSON embedded in the page carries `"PASSWORD"` | operator | same as the connector files |
 | `docs/runbook.md`, "Node Provisioning" → "MariaDB per node" | `IDENTIFIED BY 'PASSWORD'` | operator | same, in the node-provisioning steps |
 
@@ -382,7 +439,7 @@ and `install` / `upgrade` no longer depend on the machine's gate, so they are un
 
 `deploy/dry-run.sh` replays the steps that need no operator: it copies this checkout to a
 temporary directory, writes `deploy/secrets.env` from the example, then runs the checks from
-steps 1, 5, 9 and 10 and the four commands from step 15 against the deposit as it stands here
+steps 1, 2, 5, 9 and 10 and the four commands from step 15 against the deposit as it stands here
 — no stub files and no invented connector names. It exits `0` when every check passes and
 `install` / `upgrade` / `verify` / `recon` report `4/4/4/4`, `1` when one of them does not
 (leaving the scratch tree and its logs behind for reading), and `2` when the harness itself
