@@ -146,9 +146,10 @@ EOF
 # ------------------------------------------------------------------- secrets
 
 # Key names below are exactly the ones deploy/secrets.env.example already
-# defines; none are invented here. X10_* and RECON_SCHEDULE_MINS are left out
-# because this installer does not use them (they belong to the x10 push and the
-# recon cron entry).
+# defines; none are invented here. X10_* are required: scripts/x10_push.php
+# authenticates with them and exits BLOCKED (3) rather than connect with a
+# placeholder, so a missing one is caught here instead of at push time.
+# RECON_SCHEDULE_MINS stays out because the recon cron entry owns it.
 #
 # Each name resolves in two steps: <KEY>__<SUFFIX> for this node, then the bare
 # <KEY> that a single-node file uses.
@@ -159,6 +160,7 @@ REQUIRED_KEYS=(
   CONNECT_SOURCE_DB_USER CONNECT_SOURCE_DB_PASSWORD
   CONNECT_SINK_DB_HOST CONNECT_SINK_DB_PORT
   CONNECT_SINK_DB_USER CONNECT_SINK_DB_PASSWORD
+  X10_HOST X10_PORT X10_USER X10_PASSWORD
 )
 
 # Suffix for a node name: uppercased, with '-' folded to '_' because '-' is not
@@ -171,6 +173,25 @@ suffix_for() {
 
 declare -A SECRET=()
 
+# The value a secrets.env line carries, with surrounding whitespace and one
+# layer of matching quotes removed. The quotes are a delimiter only when the
+# pair wraps the whole value, so abc"def keeps its quote. A pair that exposes
+# nothing but whitespace ("   ", or '') is empty, and check_secrets rejects it
+# like any other blank: a quoted blank is not a three-character secret.
+value_of() {
+  local value=$1
+  value=${value#"${value%%[![:space:]]*}"}
+  value=${value%"${value##*[![:space:]]}"}
+  case $value in
+    \"*\"|\'*\')
+      value=${value:1:${#value}-2}
+      value=${value#"${value%%[![:space:]]*}"}
+      value=${value%"${value##*[![:space:]]}"}
+      ;;
+  esac
+  printf '%s' "$value"
+}
+
 load_secrets() {
   local line key value
   [ -f "$SECRETS_FILE" ] || return 1
@@ -182,7 +203,7 @@ load_secrets() {
       *) continue ;;
     esac
     key=${line%%=*}
-    value=${line#*=}
+    value=$(value_of "${line#*=}")
     key=${key//[[:space:]]/}
     [ -n "$key" ] || continue
     SECRET[$key]=$value
@@ -264,6 +285,27 @@ check_secrets() {
 
   for key in "${REQUIRED_KEYS[@]}"; do
     qualified="${key}__${suffix}"
+
+    # X10_* are not per-node: scripts/x10_push.php reads the bare name only, so
+    # a suffixed copy would satisfy the installer and never reach the pusher.
+    case $key in
+      X10_*)
+        if [ -n "${SECRET[$qualified]+set}" ]; then
+          problem "deploy/secrets.env: $qualified is per-node, but $key is not; write the bare $key"
+        elif [ -n "${SECRET[$key]+set}" ]; then
+          # x10_push.php trims its values, so whitespace-only is empty there too.
+          # Any value with a non-space character still counts as set.
+          case ${SECRET[$key]} in
+            *[![:space:]]*) ;;
+            *) problem "deploy/secrets.env: $key is empty" ;;
+          esac
+        else
+          problem "deploy/secrets.env: $key missing (required by scripts/x10_push.php)"
+        fi
+        continue
+        ;;
+    esac
+
     if [ -n "${SECRET[$qualified]+set}" ]; then
       [ -n "${SECRET[$qualified]}" ] || problem "deploy/secrets.env: $qualified is empty"
     elif [ -n "${SECRET[$key]+set}" ]; then
@@ -306,6 +348,7 @@ preflight() {
   # README's layout and under docs/ in the working project; both are accepted.
   for file in \
     sql/schema.sql \
+    sql/soft-delete.sql \
     deploy/connect-distributed.properties
   do
     if [ ! -f "$ROOT_DIR/$file" ]; then
@@ -341,10 +384,14 @@ step_database() {
   # PLACEHOLDER. Intended: apply sql/schema.sql with the MYSQL_* credentials
   # from deploy/secrets.env. install creates an empty data directory's objects;
   # upgrade takes the schema-only path (additive migrations only, no drops).
+  # sql/soft-delete.sql follows schema.sql in both modes: its statements are
+  # guarded (IF EXISTS / IF NOT EXISTS) and additive, so upgrade takes it too,
+  # and a node that was already migrated applies it as a no-op.
   # The create/user/grant/ingest/refresh/verify command set lives in
   # docs/DATABASE-OPTIONS.md (deploy/DATABASE-OPTIONS.md is accepted too).
   note "$PLACEHOLDER"
   note "  database: sql/schema.sql over MYSQL_HOST/MYSQL_PORT (mode: $MODE)"
+  note "  then: sql/soft-delete.sql (adds deleted_at + index to accounts/settings)"
   return "$E_NOTRUN"
 }
 
@@ -499,7 +546,7 @@ cmd_recon() {
   # and 3 outranks 4 on the ladder, so a deposit whose read-only check never
   # ran cannot report the checklist's pass condition.
   if [ ! -f "$script" ]; then
-    blocked 'scripts/recon_check.py missing (pending deposit); nothing was read'
+    blocked 'scripts/recon_check.py is not in this checkout; nothing was read'
     printf '== recon: %s ==\n' "$(rc_name "$E_BLOCKED")" >&2
     return "$E_BLOCKED"
   fi
@@ -550,10 +597,12 @@ cmd_recon() {
 # state of the other two checks.
 #
 # The checks are run here rather than by handing over to scripts/gate.py,
-# because the gate has two readings gate.py cannot express: a check that cannot
-# run is skipped as NOT RUN, and a coins check that finds no timestamp provider
-# at all has not produced a verdict about the node either. The sequence, the
-# commands and the severity order are gate.py's.
+# because the gate has one reading gate.py cannot express: a coins check that
+# finds no timestamp provider at all has not produced a verdict about the node
+# either. A step whose own script is absent goes the other way -- both
+# implementations report it as HARNESS ERROR (2), naming the path, because a 4
+# ranks below a failure and would let the gate pass without the check. The
+# sequence, the commands and the severity order are gate.py's.
 
 # The coins check reports `unreadable-timestamp` both for data it could not
 # parse and for a machine with no timestamp source configured. Only the second
@@ -589,17 +638,22 @@ gate_check() { # label, skip reason (empty when it can run), command...
   codes+=("$(norm "$?")")
 }
 
+gate_harness() { # label, repository-relative script, absolute path looked for
+  note "$1: HARNESS ERROR -- $2 is not in this repository (looked for $3); the gate cannot verify this step, and reporting it as not-run would let the gate pass without it"
+  harnessed+=("$1 ($2 missing)")
+  codes+=("$E_HARNESS")
+}
+
 gate_report() { # rc
-  if [ "${#skipped[@]}" -gt 0 ]; then
-    printf '== gate: %s; skipped: %s ==\n' "$(rc_name "$1")" "${skipped[*]}" >&2
-  else
-    printf '== gate: %s ==\n' "$(rc_name "$1")" >&2
-  fi
+  local extra=
+  [ "${#harnessed[@]}" -gt 0 ] && extra="; harness error: ${harnessed[*]}"
+  [ "${#skipped[@]}" -gt 0 ] && extra="$extra; skipped: ${skipped[*]}"
+  printf '== gate: %s%s ==\n' "$(rc_name "$1")" "$extra" >&2
 }
 
 run_gate() {
   local rc script=$ROOT_DIR/scripts/gate.py
-  local -a codes=() skipped=()
+  local -a codes=() skipped=() harnessed=()
 
   printf '== pre-deploy gate ==\n'
 
@@ -612,19 +666,23 @@ run_gate() {
 
     # The probes look where the checks will run: the repository root, not the
     # directory this wrapper happens to be invoked from.
-    local pytest_reason= explorer_reason= coins_reason=
+    local pytest_reason= explorer_missing= coins_missing=
     ( cd "$ROOT_DIR" && python3 -c 'import pytest' ) >/dev/null 2>&1 || \
       pytest_reason='pytest not installed'
-    [ -f "$ROOT_DIR/scripts/explorer_check.py" ] || explorer_reason='scripts/explorer_check.py missing'
-    [ -f "$ROOT_DIR/scripts/coins_check.py" ] || coins_reason='scripts/coins_check.py missing'
+    [ -f "$ROOT_DIR/scripts/explorer_check.py" ] || \
+      explorer_missing=$ROOT_DIR/scripts/explorer_check.py
+    [ -f "$ROOT_DIR/scripts/coins_check.py" ] || \
+      coins_missing=$ROOT_DIR/scripts/coins_check.py
 
     gate_check selftests "$pytest_reason" python3 -m pytest scripts/test_coins_check.py -v
-    gate_check explorer "$explorer_reason" python3 scripts/explorer_check.py --check
+    if [ -n "$explorer_missing" ]; then
+      gate_harness explorer scripts/explorer_check.py "$explorer_missing"
+    else
+      gate_check explorer '' python3 scripts/explorer_check.py --check
+    fi
 
-    if [ -n "$coins_reason" ]; then
-      note "coins: NOT RUN -- $coins_reason"
-      skipped+=("coins ($coins_reason)")
-      codes+=("$E_NOTRUN")
+    if [ -n "$coins_missing" ]; then
+      gate_harness coins scripts/coins_check.py "$coins_missing"
     else
       local coins_json
       note 'coins: running scripts/coins_check.py --coins-check --json'
@@ -654,9 +712,9 @@ run_gate() {
         bash "$cmd"
         codes+=("$(norm "$?")")
       else
-        note "$cmd: NOT RUN -- not executable"
-        skipped+=("${cmd##*/} (not executable)")
-        codes+=("$E_NOTRUN")
+        note "${cmd##*/}: HARNESS ERROR -- $cmd is missing or not executable; the gate cannot verify this step, and reporting it as not-run would let the gate pass without it"
+        harnessed+=("${cmd##*/} ($cmd missing)")
+        codes+=("$E_HARNESS")
       fi
     done
     rc=$(worst "${codes[@]}")

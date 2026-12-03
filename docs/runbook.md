@@ -21,12 +21,18 @@ Two implementations, the same three checks in the same order: `deploy/deploy gat
 1. **Selftests** — `python3 -m pytest scripts/test_coins_check.py -v`. The shell path skips this
    with `4` when `pytest` cannot be imported, and names the reason.
 2. **Explorer** — `python3 scripts/explorer_check.py --check`. That file is not in this
-   repository, so the step is `4 NOT RUN` here; the shell path names it in the skipped list.
+   repository. `gate.py` checks for it before running and returns `2 HARNESS ERROR`, naming the
+   missing path: a step that cannot exist yet is not a step that merely did not run, and `4`
+   ranks below a failure, so counting it as not-run would let the gate pass without it. The
+   shell path does the same: it names the missing script and reports `2 HARNESS ERROR`, so
+   neither implementation lists a missing check as skipped.
 3. **Coins** — `scripts/coins_check.py --coins-check --json`. The shell path treats
    "unreadable-timestamp with no source" (no timestamp provider configured) as `4 NOT RUN` and
    uses any other code as-is; `gate.py` passes the checker no data at all, so its coins step is `2`.
 
-A check that did not run is always named in the `== gate: <code>; skipped: <list> ==` line.
+A step that was not run, or could not be run, is always named in the `== gate: <code> ==`
+summary: `; harness error: <list>` for a check script that is missing, `; skipped: <list>` for one
+that had nothing to work with.
 
 ## Aggregation
 The two implementations rank severity differently. Do not read one ladder into the other:
@@ -70,15 +76,34 @@ with `refresh_configured: false`, never plain `stale`.
 ### MariaDB per node
 Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTIONS.md`.
 
+- Apply `sql/soft-delete.sql` after `sql/schema.sql` on every node: it adds `deleted_at` and an
+  index to `accounts` and `settings`, leaves their other columns and keys alone, and is guarded,
+  so re-running it is a no-op. Readers then filter `deleted_at IS NULL` on every node — a filter
+  on one side only turns a soft-deleted row into phantom drift.
+
 - Database `fiatgodx_scan`, user `'scan'@'%'`.
 - Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
   `REPLICATION SLAVE, REPLICATION CLIENT ON *.*`. The replication pair is what Debezium's binlog
   reader needs; a host granted only the first line leaves the source connector unable to read.
-- `ledger_entries` is insert-only by convention: `BIGINT AUTO_INCREMENT` primary key,
+- `ledger_entries` holds insert-only rows (the `ledger_entries_no_delete` trigger below
+  enforces it): `BIGINT AUTO_INCREMENT` primary key,
   `origin_node ENUM('windows','linux','x10')`, indexes on origin and timestamp.
-- `cached_balance` holds one row per `origin_node`, maintained by trigger
-  `balance_after_insert` (`balance + NEW.amount`). The trigger only updates a row that already
-  exists, and nothing in this repository seeds those rows — the table starts empty.
+- `cached_balance` holds one row per `origin_node`, maintained by the single trigger
+  `balance_after_insert` (`balance + NEW.amount`). It is an upsert: the first ledger entry for an
+  origin creates that origin's row, later entries add to it. An `UPDATE … WHERE origin_node = …`
+  matched no row on the first entry and dropped the amount silently, so nothing seeds the table
+  and it starts empty by design — the first insert fills it.
+- There is no trigger that compensates a removal, and no `balance_after_delete`: a ledger row
+  records that money moved, so a delete must not move the balance. Instead `sql/schema.sql` adds
+  a `BEFORE DELETE` trigger, `ledger_entries_no_delete`, that refuses the DELETE of every row it
+  matches with SQLSTATE 45000 (`ledger_entries is insert-only: insert a reversal entry instead of
+  deleting a row`).
+  The balance moves only by inserting an entry, which is why a correction is a reversal row and
+  not a delete. The trigger is row-level, so a DELETE that matches no row is still a no-op. Its
+  rationale and the two limits it cannot close — a delete applied by row-based replication on a
+  replica, and `TRUNCATE`/`DROP` — are stated once, beside the trigger in `sql/schema.sql`, and
+  not repeated here. The `Schema Check (MariaDB)` workflow applies the schema to a throwaway
+  MariaDB and asserts the refusal and the balance behaviour.
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
   `AUTO_INCREMENT`, and no `auto_increment_offset`/`increment` is set anywhere. Two nodes can
   mint the same `id`.
@@ -92,12 +117,81 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   `origin_node` — it strips the field from every event; it does **not** drop another node's
   events. Its `database.history.kafka.topic` is `"schema-changes fiatgodx"`, which contains a
   space and is not a legal topic name.
-- Sinks: `sink-ledger.json` uses `insert.mode: insert` on `ledger_entries`; `sink-mutable.json`
-  uses `insert.mode: upsert` on `accounts,settings` and sets `update.key: id`, which is not a
-  JDBC sink property — primary-key handling needs `pk.mode`/`pk.fields`, and neither is set.
-  Both apply RegexRouter transforms that strip a `fiatgodx.` prefix.
+- Sinks: `sink-ledger.json` uses `insert.mode: insert` on `fiatgodx.ledger_entries`;
+  `sink-mutable.json` uses `insert.mode: upsert` on `fiatgodx.accounts`/`fiatgodx.settings` with
+  `pk.mode: record_key` and an empty `pk.fields` (every field of the record key), which `upsert`
+  requires. Both select their topics with `topics`: the JDBC sink has no `table.whitelist` (that
+  is a source-side property). Both run `ExtractNewRecordState` first — the JDBC sink has no
+  `before`/`after`/`op` columns, so the envelope has to come off — and then RegexRouter
+  transforms that strip a `fiatgodx.` prefix.
+- Tombstones are off at the source (`tombstones.on.delete: false`) and neither sink sets
+  `delete.enabled`. Debezium still emits the delete event, and that event carries the deleted
+  row's **before-image**; `transforms.unwrap.delete.handling.mode: drop` in both sinks discards
+  it, so nothing is written and the target keeps rows the source no longer has.
+- Removals of `accounts`/`settings` are **soft deletes**: the nullable `deleted_at` (added by
+  `sql/soft-delete.sql`, since neither table is defined in `sql/schema.sql`) is set by
+  `UPDATE … SET deleted_at = NOW()`, which replicates as an ordinary value record. What that buys,
+  and what it costs:
+  - A hard `DELETE` on an origin **no longer propagates**. Debezium emits the delete event, which
+    carries the before-image, and `delete.handling.mode: drop` discards it; the mutable sink also
+    sets `transforms.unwrap.drop.tombstones: true`, though the source emits no tombstone
+    (`tombstones.on.delete: false`). The row stays live on every other node and nothing reports
+    it, so a writer that hard-deletes instead of soft-deleting creates divergence that
+    reconciliation sees as a row that should have gone.
+  - A reader that does not filter `deleted_at IS NULL` sees the row. Every reader on every node
+    needs that filter; filtering on one side only turns a soft delete into phantom drift.
+  - `sink-mutable.json` keeps `insert.mode: upsert` with `pk.mode: record_key` and an empty
+    `pk.fields`, which `upsert` requires. Re-creating a soft-deleted row **revives** it rather than
+    failing: the row still holds its unique key, so the upsert clears `deleted_at`.
+  - `ledger_entries` gets no `deleted_at`, and a ledger row cannot be deleted:
+    `sql/schema.sql`'s `ledger_entries_no_delete` trigger refuses the DELETE of a row it matches
+    with SQLSTATE 45000.
+    A wrong entry is corrected by inserting a reversal row (`amount = -original_amount`), which
+    `balance_after_insert` applies.
+  - `sink-ledger.json` stays insert-only on purpose (`insert.mode: insert`, neither
+    `delete.enabled` nor `pk.mode`), so a re-delivered value record fails as a duplicate-key error
+    that stops the task (loud, with no DLQ configured) instead of silently overwriting an audit row
+    the way an `upsert` would.
+- Compaction: the tombstone is what would let a compacted topic drop the key, but whether a
+  captured topic is compacted at all is decided outside this repository — nothing here sets
+  `cleanup.policy` or `delete.retention.ms`. Any purge is therefore **conditional** on that
+  configuration, and dropping tombstones at the sink does not change what the topic retains: with
+  no tombstone, the before-image is the last record for that key, so a compacted topic would
+  retain it.
+- Both sinks run `unwrap` first: `io.debezium.transforms.ExtractNewRecordState` with
+  `delete.handling.mode: drop`. Without it a sink receives the change-event envelope (`before`,
+  `after`, `op`, `source`, …) instead of a row, and no column matches. After unwrapping:
+  - insert and update (`op: c` / `op: u`) — value is the flat row; the key is untouched
+    (`{"id": …}`), which is what `pk.mode: record_key` reads on the mutable sink.
+  - delete (`op: d`) — **never reaches a sink**: `delete.handling.mode: drop` removes the record,
+    so its before-image can never be written back as a row.
+  - tombstone — value `null`, key unchanged. The source emits none (`tombstones.on.delete: false`),
+    and the mutable sink would discard one (`drop.tombstones: true`); neither sink sets
+    `delete.enabled`. An `accounts`/`settings` removal travels as the `deleted_at` update instead,
+    and a hard delete reaches nothing. On Debezium 3.2+ the same setting is spelled
+    `delete.tombstone.handling.mode: tombstone`.
+  `ExtractNewRecordState` ships in `debezium-core`, already on the worker's classpath for the
+  source connector, so the sinks need no extra plugin. `drop.tombstones` and
+  `delete.handling.mode` are deprecated from Debezium 2.5 and **removed in 3.2**; on 3.2+ replace
+  both with `delete.tombstone.handling.mode: tombstone`, which is the same behaviour in one
+  property. None of this has run against a Connect worker.
+- `pk.mode: record_key` needs a non-null record key, so a captured table without a primary key
+  fails the sink. `accounts` and `settings` have no recorded definition anywhere — this repository
+  has never held one, and neither does `lovewebconnection-cli` — so `sql/schema.sql` deliberately
+  defines neither: a guessed three-column table would be wrong on a fresh node, and
+  `CREATE TABLE IF NOT EXISTS` would silently leave it in place. The requirement stands on its
+  own: each of the two must have a primary key, because the record key is derived from it.
+  `sql/verify-keys.sql` prints every table's primary key and flags tables that have none — run it
+  on a node to settle this, and add the real DDL to `sql/schema.sql` once the answer is known.
+  `apply_consumer.py` suggests what the shape may look like (it names `origin_node` and
+  `created_at` immutable and upserts on the record's first column), but that is a hint about the
+  contract, not a definition.
+- Still open, each stated once in the bullet that covers it: the `accounts`/`settings` primary
+  keys (probe above), the absent DLQ, and the Connect worker none of this has run against.
 - **No DLQ is configured.** `dlq.topic.name` is not a connector setting, and no connector sets
-  `errors.tolerance` or `errors.deadletterqueue.topic.name`.
+  `errors.tolerance` or `errors.deadletterqueue.topic.name` — so any record-level error still
+  stops the task.
+- None of the connector section above has run against a Connect worker.
 - `kafka-connect/OriginNodePredicate.java` is source only, and not wired in: no connector or
   properties file references it (the properties' `drop.origin.node.*` point at `RemoveField`),
   it uses `Map`, `Configured` and `Config` that it never imports, and `pom.xml` names a main
@@ -109,20 +203,35 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - `scripts/apply_consumer.py` — per-record apply: `INSERT IGNORE` for `ledger_entries`,
   `INSERT … ON DUPLICATE KEY UPDATE` for the other whitelisted tables (`accounts`, `settings`,
   `ledger_entries`); `origin_node` and `created_at` are stripped before apply; one commit per
-  record. Not runnable as committed: it imports `psycopg2` (a PostgreSQL driver) while
-  `get_connection` calls `mysql.connector`, and `main()` is a stub — the Kafka consumer and the
-  retry loop exist only as comments, so "retries failed applies" is a design note, not behaviour.
+  record. A mutable upsert is refused when it carries no `(partition, offset)` and skipped when
+  that position is at or below the one already applied to the same record key, so a replayed or
+  reordered update cannot overwrite a newer row and clear `deleted_at`; the watermark is per
+  process and starts empty on restart, where the consumer resumes from its committed offset
+  rather than from an older one. Not runnable as a service as committed: `main()` is a stub — the
+  Kafka consumer and the retry loop exist only as comments, so "retries failed applies" is a
+  design note, not behaviour.
 - `scripts/x10_push.php` — one prepared `INSERT` per record that omits `id`, all inside a single
-  transaction that rolls back on exception. Also not runnable as committed: the file opens
-  `<?php` twice at the top, and `$records` is never assigned.
+  transaction that rolls back on exception. It reads `X10_HOST`, `X10_PORT`, `X10_USER` and
+  `X10_PASSWORD` from the environment and exits `3` (BLOCKED) when one is missing or empty,
+  before it opens a connection. Records arrive as a JSON array on stdin
+  (`[{"origin_node":"x10","amount":"12.5000","timestamp":"2026-12-02 18:00:00"}]`);
+  malformed JSON, a non-array, a missing or invalid field, or an `origin_node` outside
+  `windows`/`linux`/`x10` exits `1` (FAIL) before the connection opens, so nothing is written.
 - The "80-row table" is not a fixture in this repository — no file contains those rows. The
-  executed spec is `scripts/test_coins_check.py` (pytest): age-source parsing, the exit codes
-  and statuses above, and the floor-to-zero case.
+  executed specs are `scripts/test_coins_check.py` (pytest): age-source parsing, the exit codes
+  and statuses above, and the floor-to-zero case; and `scripts/test_apply_consumer.py` (pytest):
+  stale/replayed/reordered applies are dropped, a newer revival is written, a failed apply leaves
+  the watermark untouched, and the ledger and immutable-column paths are unchanged. Neither suite
+  runs in CI.
 
-### Recon Checker (`scripts/recon_check.py`, operator-supplied)
+### Recon Checker (`scripts/recon_check.py`)
 
-- Not in this repository: until it is supplied, `recon` and `verify` report
-  `3 BLOCKED`. The contract is in `deploy/DEPOSIT.md` step 7.
+- In this repository. Copy it to `/usr/local/bin/recon_check.py` and `chmod +x`
+  it before enabling the cron entry — the wrapper executes the installed file.
+  Without `/etc/recon/config` supplying `RECON_HOST` and `RECON_TOKEN` it exits
+  `2 HARNESS ERROR`; a node it cannot read (credential rejected, endpoint
+  unreachable, table without `deleted_at`) is `3 BLOCKED`. The contract is
+  `deploy/DEPOSIT.md` step 7; the inputs are documented at the top of the file.
 - **Neither caller passes positional arguments.** Node and connection details
   reach the checker through the environment, so the two paths give it the same
   inputs:
@@ -142,6 +251,18 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   wrapper maps any other code to `2`. The deploy path reports a missing checker
   as `3`, because there the gap is the deposit, not a broken install.
 - Read-only: no writes, no DDL, no connector restarts.
+- **`accounts` and `settings`** are compared once `sql/soft-delete.sql` is applied: each node's
+  live key set (the primary key of every row where `deleted_at IS NULL`) plus a digest per key
+  over the compared columns. A key live on one node and absent on the other is drift. The key
+  columns come from `sql/verify-keys.sql` on the node — neither table's DDL is recorded here.
+- The `deleted_at IS NULL` filter belongs in **each node's own read**, not in the diff. The row
+  exists on every node and replicates as an ordinary `UPDATE`, so filtering one side turns a
+  soft-deleted row into phantom drift, and filtering only in the comparison hides a delete that
+  reached one node and not the other. `deleted_at` stays out of the digest, deleted keys are not
+  compared, and `COUNT(*)` without the predicate is never a comparison.
+- A node whose read fails with `1054 Unknown column 'deleted_at'` (no `sql/soft-delete.sql`
+  there) is `3 BLOCKED`: it cannot be read as a live reader reads it, and a node that was not
+  read must not reach `0`.
 - How it is launched differs, its input does not: the deploy path runs
   `python3 scripts/recon_check.py`, the wrapper execs the installed file
   directly (`/usr/local/bin/recon_check.py`, which it requires to be executable).
@@ -171,8 +292,10 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Full local project mirror (pending computer reachable)
 - Node provisioning on three hosts
 - Install `deploy/cron.d/recon-wrapper` and `deploy/logrotate.d/recon-wrapper` on the hosts
-- Supply `scripts/recon_check.py` — the schedule is in place, the checker is not
-- `scripts/explorer_check.py` — the gate's explorer step is `4 NOT RUN` until it exists
+- Install `scripts/recon_check.py` as `/usr/local/bin/recon_check.py` — the checker is written,
+  the install and its `/etc/recon/config` entry are not
+- `scripts/explorer_check.py` — absent, so both gate implementations exit `2 HARNESS ERROR` and
+  name the path rather than reporting the step as `4 NOT RUN`
 - Hand the coins check a live status/body — the gate supplies neither today
 - Cross-node `id` allocation — the schema has no offset or UUID strategy
 - Kafka Connect: a real 3-node worker config, DLQ/`errors.*` settings, origin filtering as

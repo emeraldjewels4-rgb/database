@@ -10,11 +10,11 @@
     "database.server.id": "10063",
     "database.server.name": "fiatgodx",
     "plugin.name": "mysql",
-    "tombstones.on.delete": "true",
+    "tombstones.on.delete": "false",
     "transforms": "dropOrigin",
     "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
     "transforms.dropOrigin.spec": "origin_node",
     "database.history.kafka.bootstrap.servers": "localhost:9072",
-    "database.history.kafka.topic": "schema-changes fiatgodx"
+    "database.history.kafka.topic": "schema-changes-fiatgodx"
   }
 }
