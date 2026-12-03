@@ -1,0 +1,72 @@
+name: Mirror database/ into fiatlord
+
+# Keeps emeraldjewels4-rgb/fiatlord's database/ directory equal to this
+# repository's root tree, minus .github/. Nothing else in fiatlord is touched,
+# and the commit goes straight to its main.
+#
+# The workflow's own GITHUB_TOKEN can only push to this repository, so it needs
+# a token that reaches fiatlord: store a fine-grained PAT with Contents: read
+# and write on emeraldjewels4-rgb/fiatlord as the FIATLORD_TOKEN secret. Until
+# that secret exists the job skips with a warning instead of failing.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-fiatlord
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for the mirror token
+        id: token
+        env:
+          FIATLORD_TOKEN: ${{ secrets.FIATLORD_TOKEN }}
+        run: |
+          if [ -n "$FIATLORD_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::FIATLORD_TOKEN is not set; skipping the fiatlord mirror. See this workflow's header."
+          fi
+
+      - name: Check out this repository
+        if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: src
+          fetch-depth: 1
+
+      - name: Check out fiatlord
+        if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: emeraldjewels4-rgb/fiatlord
+          token: ${{ secrets.FIATLORD_TOKEN }}
+          path: dest
+          fetch-depth: 1
+
+      - name: Replace fiatlord's database/ with this repository's tree
+        if: steps.token.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          cd dest
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -rf database
+          mkdir database
+          git -C ../src archive --format=tar HEAD | tar -x -C database --exclude='./.github'
+          git add -A database
+          if git diff --cached --quiet; then
+            echo "database/ is already current; nothing to commit."
+            exit 0
+          fi
+          git commit -m "Sync database/ with emeraldjewels4-rgb/database@${GITHUB_SHA::7}"
+          git push origin HEAD:main
