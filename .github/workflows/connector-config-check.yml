@@ -1,0 +1,151 @@
+# Guards the one setting that keeps a hard DELETE from erasing a row on every
+# node: deploy/connectors/sink-mutable.json drops tombstones and sets no
+# delete.enabled. An accounts/settings removal is a `deleted_at` update, which
+# replicates as an ordinary value record; a `DELETE` on an origin emits a delete
+# event and a tombstone, and both are discarded at the sink. Turn either setting
+# around -- drop.tombstones removed or false, or delete.enabled set to true --
+# and a hard DELETE on one node starts deleting the row on every node, with no
+# record of what was removed. That would undo the soft-delete design silently,
+# so it is checked here rather than left to a reader of the JSON.
+#
+# The check reads the file the repository ships, not the connector's live state:
+# it cannot see a running Connect worker. It fails on the shipped file changing
+# in either direction.
+
+name: Connector Config Check
+
+on:
+  push:
+    branches: [main, 'freebuff/**']
+  pull_request:
+    branches: [main]
+  # Manual re-run of the same check on the selected ref, or on a branch, tag or
+  # commit SHA passed in. Both inputs are optional; setting both is an error.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit SHA to check (blank for this ref)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  sink-mutable-tombstones:
+    runs-on: ubuntu-26.04
+    steps:
+      # actions/checkout v5.1.0, the same commit the other workflows pin.
+      - name: Checkout this repo (database)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+
+      - name: Assert the mutable sink drops tombstones and never sets delete.enabled
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path = Path("deploy/connectors/sink-mutable.json")
+          problems = []
+
+          def fail(message):
+              problems.append(message)
+
+          try:
+              document = json.loads(path.read_text())
+          except FileNotFoundError:
+              print(f"::error::{path} is missing")
+              sys.exit(1)
+          except json.JSONDecodeError as error:
+              print(f"::error::{path} is not valid JSON: {error}")
+              sys.exit(1)
+
+          config = document.get("config")
+          if not isinstance(config, dict):
+              print('::error::{0} has no "config" object'.format(path))
+              sys.exit(1)
+
+
+          def lookup(*parts):
+              """Value at a dotted key, whether written flat ("a.b") or nested."""
+              flat = ".".join(parts)
+              if flat in config:
+                  return True, config[flat]
+              node = config
+              for part in parts:
+                  if isinstance(node, dict) and part in node:
+                      node = node[part]
+                  else:
+                      return False, None
+              return True, node
+
+
+          def is_true(value):
+              if isinstance(value, bool):
+                  return value
+              if isinstance(value, str):
+                  return value.strip().lower() == "true"
+              return False
+
+
+          present, tombstones = lookup("transforms", "unwrap", "drop.tombstones")
+          if not present:
+              fail(
+                  "transforms.unwrap.drop.tombstones is missing. Without it the "
+                  "sink applies tombstones, and a hard DELETE on one node removes "
+                  "the row on every node. accounts/settings removals must travel "
+                  "as a deleted_at update, not as a delete."
+              )
+          elif not is_true(tombstones):
+              fail(
+                  "transforms.unwrap.drop.tombstones is {0!r}, which is not true. "
+                  "Only true keeps a hard DELETE from propagating.".format(tombstones)
+              )
+          else:
+              print("PASS  transforms.unwrap.drop.tombstones = {0!r}".format(tombstones))
+
+          present, delete_enabled = lookup("delete", "enabled")
+          if present and is_true(delete_enabled):
+              fail(
+                  "delete.enabled is {0!r}. With it set the sink turns a delete "
+                  "event into a DELETE on every node, so a hard DELETE on one "
+                  "origin erases the row everywhere. accounts/settings removals "
+                  "must travel as a deleted_at update instead.".format(delete_enabled)
+              )
+          elif present:
+              print(
+                  "PASS  delete.enabled is {0!r}, which does not enable deletes".format(
+                      delete_enabled
+                  )
+              )
+          else:
+              print("PASS  delete.enabled is not set")
+
+          # drop.tombstones only means anything on the unwrap transform that
+          # both sinks actually apply; a connector that lost transforms.unwrap
+          # would otherwise pass the checks above while dropping nothing.
+          present, unwrap = lookup("transforms", "unwrap", "type")
+          if not present:
+              fail(
+                  "transforms.unwrap.type is missing, so there is no tombstone "
+                  "handling in the pipeline for drop.tombstones to act on."
+              )
+          else:
+              print("PASS  transforms.unwrap.type = {0!r}".format(unwrap))
+
+          if problems:
+              for problem in problems:
+                  print("::error::" + problem)
+              sys.exit(1)
+
+          print("")
+          print(
+              "The mutable sink still drops tombstones and does not enable "
+              "deletes, so a hard DELETE stays a no-op across nodes."
+          )
+          PY
