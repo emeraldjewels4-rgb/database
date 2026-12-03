@@ -1,0 +1,59 @@
+# Fails when a reader of `accounts` or `settings` does not constrain
+# `deleted_at`, so a future unfiltered query is caught by CI instead of by
+# someone remembering the convention.
+#
+# The soft-delete design keeps a removed row: `deleted_at` is set and the row
+# stays visible to any query that does not filter it, so an unfiltered reader
+# silently reports removed rows as live. `scripts/sql_reader_check.py` scans the
+# literal SQL in `scripts/` and the fenced `sql` examples in `docs/`, and fails
+# on a SELECT that reads either table without `deleted_at IS NULL` (or the
+# deliberate `IS NOT NULL` inverse used to count removed rows).
+#
+# A table name that is not written next to FROM is handled rather than skipped,
+# because the only real reader in this repository builds its SQL that way:
+# `scripts/recon_check.py`'s live read is `FROM \`{table}\` WHERE deleted_at IS
+# NULL`, built inside a function whose `table` parameter is the loop variable
+# over `accounts`/`settings`. A module constant or a `.format(...)` argument is
+# resolved to its value first; a table that stays a placeholder is covered when
+# the statement constrains `deleted_at` (and printed as a NOTE, so the reader is
+# visible in the log), and is a failure when it does not, since the check cannot
+# then show the table is not one of the two.
+#
+# `scripts/test_sql_reader_check.py` pins the important half: it calls the real
+# `live_snapshot()` with its node helpers faked, captures the SQL it would send,
+# and asserts both that the filter is there and that the check would flag the
+# same statement if it were not. The tests run below, so the interpolated read
+# cannot become invisible to both the check and its tests.
+
+name: Soft-Delete Reader Check
+
+on:
+  push:
+    branches: [main, 'freebuff/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  readers:
+    runs-on: ubuntu-26.04
+    steps:
+      # actions/checkout v5.1.0, the same commit byte-identity-check.yml pins:
+      # a tag is a moving pointer, the commit is not.
+      - name: Checkout this repo (database)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
+      - name: Readers of accounts/settings must constrain deleted_at
+        run: |
+          set -euo pipefail
+          python3 scripts/sql_reader_check.py
+
+      # Standard library only: no pytest install, and the same command works
+      # locally. These assert the check against recon_check.py's own read,
+      # including that unfiltered, the check flags it.
+      - name: The check and recon_check's mutable read are tested together
+        run: |
+          set -euo pipefail
+          python3 -m unittest scripts.test_sql_reader_check -v
