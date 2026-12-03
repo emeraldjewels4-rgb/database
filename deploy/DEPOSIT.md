@@ -235,7 +235,11 @@ What it must do — the contract, not an implementation:
 
 - [ ] Copy from the working project.
 - [ ] Check: batched push using prepared statements, and no `id` column in the insert list
-      (both are stated in the README layout), credentials from `X10_*`.
+      (both are stated in the README layout), credentials from `X10_*`. The script reads the
+      four `X10_*` names from the environment and exits `3` (BLOCKED) when one is missing or
+      empty, so a blank entry in `deploy/secrets.env` fails before the connection opens.
+- [ ] Check: records come from stdin as a JSON array (`origin_node`, `amount`, `timestamp`);
+      malformed or invalid input exits `1` before the connection opens and writes nothing.
 
 ### 9. `scripts/recon-wrapper.sh`
 

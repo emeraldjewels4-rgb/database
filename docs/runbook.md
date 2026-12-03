@@ -211,8 +211,12 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   Kafka consumer and the retry loop exist only as comments, so "retries failed applies" is a
   design note, not behaviour.
 - `scripts/x10_push.php` — one prepared `INSERT` per record that omits `id`, all inside a single
-  transaction that rolls back on exception. Also not runnable as committed: the file opens
-  `<?php` twice at the top, and `$records` is never assigned.
+  transaction that rolls back on exception. It reads `X10_HOST`, `X10_PORT`, `X10_USER` and
+  `X10_PASSWORD` from the environment and exits `3` (BLOCKED) when one is missing or empty,
+  before it opens a connection. Records arrive as a JSON array on stdin
+  (`[{"origin_node":"x10","amount":"12.5000","timestamp":"2026-12-02 18:00:00"}]`);
+  malformed JSON, a non-array, a missing or invalid field, or an `origin_node` outside
+  `windows`/`linux`/`x10` exits `1` (FAIL) before the connection opens, so nothing is written.
 - The "80-row table" is not a fixture in this repository — no file contains those rows. The
   executed specs are `scripts/test_coins_check.py` (pytest): age-source parsing, the exit codes
   and statuses above, and the floor-to-zero case; and `scripts/test_apply_consumer.py` (pytest):

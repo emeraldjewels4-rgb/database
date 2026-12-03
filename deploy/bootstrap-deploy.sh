@@ -146,9 +146,10 @@ EOF
 # ------------------------------------------------------------------- secrets
 
 # Key names below are exactly the ones deploy/secrets.env.example already
-# defines; none are invented here. X10_* and RECON_SCHEDULE_MINS are left out
-# because this installer does not use them (they belong to the x10 push and the
-# recon cron entry).
+# defines; none are invented here. X10_* are required: scripts/x10_push.php
+# authenticates with them and exits BLOCKED (3) rather than connect with a
+# placeholder, so a missing one is caught here instead of at push time.
+# RECON_SCHEDULE_MINS stays out because the recon cron entry owns it.
 #
 # Each name resolves in two steps: <KEY>__<SUFFIX> for this node, then the bare
 # <KEY> that a single-node file uses.
@@ -159,6 +160,7 @@ REQUIRED_KEYS=(
   CONNECT_SOURCE_DB_USER CONNECT_SOURCE_DB_PASSWORD
   CONNECT_SINK_DB_HOST CONNECT_SINK_DB_PORT
   CONNECT_SINK_DB_USER CONNECT_SINK_DB_PASSWORD
+  X10_HOST X10_PORT X10_USER X10_PASSWORD
 )
 
 # Suffix for a node name: uppercased, with '-' folded to '_' because '-' is not
@@ -283,6 +285,27 @@ check_secrets() {
 
   for key in "${REQUIRED_KEYS[@]}"; do
     qualified="${key}__${suffix}"
+
+    # X10_* are not per-node: scripts/x10_push.php reads the bare name only, so
+    # a suffixed copy would satisfy the installer and never reach the pusher.
+    case $key in
+      X10_*)
+        if [ -n "${SECRET[$qualified]+set}" ]; then
+          problem "deploy/secrets.env: $qualified is per-node, but $key is not; write the bare $key"
+        elif [ -n "${SECRET[$key]+set}" ]; then
+          # x10_push.php trims its values, so whitespace-only is empty there too.
+          # Any value with a non-space character still counts as set.
+          case ${SECRET[$key]} in
+            *[![:space:]]*) ;;
+            *) problem "deploy/secrets.env: $key is empty" ;;
+          esac
+        else
+          problem "deploy/secrets.env: $key missing (required by scripts/x10_push.php)"
+        fi
+        continue
+        ;;
+    esac
+
     if [ -n "${SECRET[$qualified]+set}" ]; then
       [ -n "${SECRET[$qualified]}" ] || problem "deploy/secrets.env: $qualified is empty"
     elif [ -n "${SECRET[$key]+set}" ]; then
