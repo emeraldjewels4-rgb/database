@@ -220,8 +220,10 @@ The two sinks then differ, because the tables differ in kind:
   other node.
 - `sink-ledger.json` sets neither `delete.enabled` nor `pk.mode`, and its unwrap drops delete
   events. `ledger_entries` stays insert-only, and `sql/schema.sql` enforces it: the
-  `ledger_entries_no_delete` trigger refuses any DELETE with SQLSTATE 45000, so the deletion fails
-  where it is attempted and the row stays on every node. That guard has two limits: `TRUNCATE` and
+  `ledger_entries_no_delete` trigger rejects each row a DELETE would remove with SQLSTATE 45000,
+  so the deletion fails where it is attempted and the row stays on every node. The guard is
+  row-level, so it protects rows rather than making the statement illegal: a DELETE that matches
+  no row fires nothing and succeeds. That guard has two limits: `TRUNCATE` and
   `DROP` do not fire a `BEFORE DELETE` trigger at all (the grant set is what keeps them out of
   reach — the documented user has no DELETE and no DROP), and row-based replication applies a
   replica's row changes without re-firing the replica's trigger, so a delete replicated onto
