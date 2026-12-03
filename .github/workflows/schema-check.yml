@@ -183,12 +183,28 @@ jobs:
               fail=1
             fi
           }
-          refused() { # refused <label> <sql> — a DELETE that must not succeed
+          refused() { # refused <label> <sql> — a DELETE the guard must reject
+            local out guard_message
+            guard_message='ledger_entries is insert-only: insert a reversal entry instead of deleting a row'
             if out=$(sql "$2" 2>&1); then
               echo "::error::$1: DELETE succeeded, but the guard must reject it"
               fail=1
+            elif ! grep -qF 'ERROR 1644 (45000)' <<< "$out"; then
+              # A non-zero exit is not the guard firing: a syntax error, an
+              # unknown table or a lost connection exit non-zero too, and would
+              # let a broken statement pass as proof the trigger ran. Require
+              # SQLSTATE 45000 itself, which SIGNAL reports as 1644.
+              echo "::error::$1: DELETE failed, but not with SQLSTATE 45000: ${out//$'\n'/ }"
+              fail=1
+            elif ! grep -qF "$guard_message" <<< "$out"; then
+              # ... and the message sql/schema.sql's SIGNAL sets, so a different
+              # 45000 raised elsewhere cannot stand in for this guard. This
+              # copies the text on purpose: changing it in sql/schema.sql must
+              # update it here too, and this check says so by failing.
+              echo "::error::$1: SQLSTATE 45000 without the guard's message: ${out//$'\n'/ }"
+              fail=1
             else
-              echo "  PASS  $1: rejected (${out##*$'\n'})"
+              echo "  PASS  $1: rejected with SQLSTATE 45000 (${out##*$'\n'})"
             fi
           }
 
