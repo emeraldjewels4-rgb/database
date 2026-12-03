@@ -46,7 +46,14 @@ SELECT DISTINCT TABLE_NAME, INDEX_NAME
 SELECT COUNT(*) AS live   FROM fiatgodx_scan.accounts WHERE deleted_at IS NULL;
 SELECT COUNT(*) AS hidden FROM fiatgodx_scan.accounts WHERE deleted_at IS NOT NULL;
 
--- Verify the ledger guard: this must fail with SQLSTATE 45000
+-- Verify the ledger guard is installed on this node, not just in sql/schema.sql:
+-- the list must contain ledger_entries_no_delete
+SELECT TRIGGER_NAME, EVENT_MANIPULATION, ACTION_TIMING
+  FROM information_schema.TRIGGERS
+ WHERE TRIGGER_SCHEMA = DATABASE()
+   AND EVENT_OBJECT_TABLE = 'ledger_entries';
+
+-- Verify the ledger guard fires: this must fail with SQLSTATE 45000
 DELETE FROM fiatgodx_scan.ledger_entries LIMIT 1;
 ```
 
