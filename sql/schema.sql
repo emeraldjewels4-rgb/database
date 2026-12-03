@@ -52,6 +52,18 @@ ON DUPLICATE KEY UPDATE
 --
 -- The guard is row-level, so it fires for each row a DELETE would touch and a
 -- DELETE matching nothing still succeeds. SIGNAL needs MariaDB 10.2 or later.
+--
+-- Two limits it cannot close, because neither reaches it as a statement:
+--
+--   * Row-based replication does not re-fire it. A delete event applied on a
+--     replica is a row change, and triggers run only where the statement ran,
+--     so a replica's own DELETE is refused while a replicated delete is not.
+--     The sinks' delete policy is what keeps a delete from reaching another
+--     node; this trigger guards the node whose client issued the DELETE.
+--   * TRUNCATE TABLE and DROP TABLE do not fire BEFORE DELETE triggers, so
+--     neither is refused here. The documented grant set is what keeps them out
+--     of reach: the `scan` user has SELECT, INSERT and UPDATE, no DELETE, no
+--     DROP.
 CREATE TRIGGER ledger_entries_no_delete
 BEFORE DELETE ON ledger_entries
 FOR EACH ROW
