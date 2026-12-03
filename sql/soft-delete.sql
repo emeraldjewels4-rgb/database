@@ -91,9 +91,11 @@ ALTER TABLE IF EXISTS settings
 --     ON DUPLICATE KEY UPDATE over every column it is given -- that is, every
 --     column not in IMMUTABLE_COLUMNS (`origin_node`, `created_at`), so
 --     deleted_at included. A repeated business key updates the existing row on
---     every node with no new schema and no new code path. Dropping tombstone
---     handling does not change this: revival is an insert of a value record,
---     which is the path the sink still handles.
+--     every node with no new schema and no new code path; only a record newer
+--     than the one already applied to that key is written, so a replayed
+--     older one cannot clear deleted_at. Dropping tombstone handling does not
+--     change this: revival is an insert of a value record, which is the path
+--     the sink still handles.
 --   * The key is the identity. An accounts row is what ledger entries hang off,
 --     and a settings row is identified by its name. Releasing the key gives a
 --     deleted row's identity -- and what was recorded against it -- to a

@@ -203,15 +203,22 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - `scripts/apply_consumer.py` — per-record apply: `INSERT IGNORE` for `ledger_entries`,
   `INSERT … ON DUPLICATE KEY UPDATE` for the other whitelisted tables (`accounts`, `settings`,
   `ledger_entries`); `origin_node` and `created_at` are stripped before apply; one commit per
-  record. Not runnable as committed: it imports `psycopg2` (a PostgreSQL driver) while
-  `get_connection` calls `mysql.connector`, and `main()` is a stub — the Kafka consumer and the
-  retry loop exist only as comments, so "retries failed applies" is a design note, not behaviour.
+  record. A mutable upsert is refused when it carries no `(partition, offset)` and skipped when
+  that position is at or below the one already applied to the same record key, so a replayed or
+  reordered update cannot overwrite a newer row and clear `deleted_at`; the watermark is per
+  process and starts empty on restart, where the consumer resumes from its committed offset
+  rather than from an older one. Not runnable as a service as committed: `main()` is a stub — the
+  Kafka consumer and the retry loop exist only as comments, so "retries failed applies" is a
+  design note, not behaviour.
 - `scripts/x10_push.php` — one prepared `INSERT` per record that omits `id`, all inside a single
   transaction that rolls back on exception. Also not runnable as committed: the file opens
   `<?php` twice at the top, and `$records` is never assigned.
 - The "80-row table" is not a fixture in this repository — no file contains those rows. The
-  executed spec is `scripts/test_coins_check.py` (pytest): age-source parsing, the exit codes
-  and statuses above, and the floor-to-zero case.
+  executed specs are `scripts/test_coins_check.py` (pytest): age-source parsing, the exit codes
+  and statuses above, and the floor-to-zero case; and `scripts/test_apply_consumer.py` (pytest):
+  stale/replayed/reordered applies are dropped, a newer revival is written, a failed apply leaves
+  the watermark untouched, and the ledger and immutable-column paths are unchanged. Neither suite
+  runs in CI.
 
 ### Recon Checker (`scripts/recon_check.py`)
 
