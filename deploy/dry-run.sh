@@ -77,7 +77,10 @@ git add -A
 
 cp deploy/secrets.env.example deploy/secrets.env
 check "step 1: cp deploy/secrets.env.example exits 0" 0 $?
-sed -i -E '/^[A-Z_]+=/ s/=.*/=placeholder/' deploy/secrets.env
+# Names may carry digits (X10_HOST, X10_PORT, X10_USER, X10_PASSWORD), so the
+# class is A-Z0-9_ rather than A-Z_: a bare X10_* would otherwise stay empty and
+# the preflight would read the deposit as BLOCKED rather than as deployable.
+sed -i -E '/^[A-Z0-9_]+=/ s/=.*/=placeholder/' deploy/secrets.env
 sed -i 's/^RECON_SCHEDULE_MINS=placeholder/RECON_SCHEDULE_MINS=15/' deploy/secrets.env
 # The example's last line carries no trailing newline and sed keeps it that
 # way; without this, the first probe below would be appended to it instead
