@@ -52,6 +52,12 @@ no runtime state and no database dumps are stored here.
   DATABASE-OPTIONS.md          create/user/grant/ingest/refresh/verify commands
 ```
 
+**Mirror.** `emeraldjewels4-rgb/fiatlord` carries this repository under `database/`,
+refreshed on every push to `main` by `.github/workflows/mirror-fiatlord.yml`. That job
+pushes with the `FIATLORD_TOKEN` secret (a fine-grained token with `Contents: read and
+write` on fiatlord) and skips with a warning until the secret exists; fiatlord's copy
+does not include this repository's `.github/`.
+
 ### Key Design Elements
 - **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
 - **MariaDB per node**: `ledger_entries` (insert-only rows; the ledger sink drops delete events and `sql/schema.sql` refuses a DELETE of a row it matches), `cached_balance` (trigger-maintained on insert only), `origin_node` includes `x10`
