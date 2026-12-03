@@ -1,0 +1,74 @@
+# A comment command runs from the default branch, so it is trusted code even
+# when the comment is on a PR from a fork. Restrict it to people GitHub already
+# trusts on this repository, and only ever dispatch the existing workflow.
+#
+# Usage: a trusted commenter writes `/byte-identity` as the first line of a PR
+# comment. The command dispatches the PR merge ref; the check reports on the
+# PR's head SHA.
+name: Byte-Identity PR Command
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+# Same policy as the check workflow: pin the runner so the command does not
+# change tools underneath itself.
+jobs:
+  dispatch:
+    if: >
+      github.event.issue.pull_request != null &&
+      (github.event.comment.author_association == 'OWNER' ||
+       github.event.comment.author_association == 'MEMBER' ||
+       github.event.comment.author_association == 'COLLABORATOR') &&
+      startsWith(github.event.comment.body, '/byte-identity')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the exact /byte-identity command
+        id: command
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          set -euo pipefail
+
+          # Only the first line is the command. This rejects prose or a quoted
+          # command that merely mentions /byte-identity later in the comment.
+          first_line=${COMMENT_BODY%%$'\n'*}
+          read -r command _ <<< "$first_line"
+          if [ "$command" != "/byte-identity" ]; then
+            echo "Not an exact /byte-identity command; skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch the check for the PR merge ref
+        if: steps.command.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+
+          # Read the PR now to skip closed PRs. The check resolves the merge
+          # ref and head SHA itself, so this command does not duplicate either.
+          pr=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+          state=$(jq -r '.state' <<< "$pr")
+
+          if [ "$state" != "open" ]; then
+            echo "PR #$PR_NUMBER is $state; not dispatching."
+            exit 0
+          fi
+
+          gh workflow run byte-identity-check.yml \
+            --repo "$GH_REPO" \
+            --ref main \
+            -f "pr=$PR_NUMBER"
+
+          echo "Dispatched byte-identity check for PR #$PR_NUMBER at its merge ref."

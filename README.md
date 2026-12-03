@@ -37,9 +37,11 @@ no runtime state and no database dumps are stored here.
   logrotate.d/recon-wrapper    rotation for /var/log/recon.log
 /sql
   schema.sql                   insert-only ledger_entries + trigger-maintained cached_balance
+  soft-delete.sql              deleted_at + index for accounts/settings, applied after schema.sql
+  verify-keys.sql              read-only primary-key probe for the captured tables
 /scripts
   apply_consumer.py            sink-side applier (mutable vs insert-only tables)
-  recon_check.py               operator-supplied read-only drift report (DEPOSIT step 7)
+  recon_check.py               read-only drift report for recon (DEPOSIT step 7)
   recon-wrapper.sh             validates config, passes the checker's code through
   x10_push.php                 batched push from x10, prepared statements, no id column
 /kafka-connect
@@ -52,16 +54,16 @@ no runtime state and no database dumps are stored here.
 
 ### Key Design Elements
 - **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
-- **MariaDB per node**: `ledger_entries` (insert-only), `cached_balance` (trigger-maintained), `origin_node` includes `x10`
-- **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert for mutable, insert-only for `ledger_entries`); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
+- **MariaDB per node**: `ledger_entries` (insert-only rows; the ledger sink drops delete events and `sql/schema.sql` refuses a DELETE of a row it matches), `cached_balance` (trigger-maintained on insert only), `origin_node` includes `x10`
+- **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert + soft delete via `deleted_at` for mutable; insert-only for `ledger_entries`, whose deletes are filtered out and refused by a trigger); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
 - **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
 - **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `64` usage (this script never emits `4`; that is a gate-level code); stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is valid (fresh)
 - **Pre-deploy gate**: selftests → explorer → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`
 - **Debezium source**: strips `origin_node` from every event via `RemoveField$SPECIFIED`; dropping other nodes' events is not implemented, and `OriginNodePredicate` is not referenced anywhere
-- **JDBC sinks**: upsert for mutable tables, insert-only for `ledger_entries`, prefix-stripping `RegexRouter`; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
-- **`apply_consumer.py`**: `INSERT IGNORE` for `ledger_entries`, upsert for `accounts`/`settings`; strips `origin_node` and `created_at`; one commit per record; not runnable as committed (`psycopg2` import vs `mysql.connector`, `main()` is a stub)
+- **JDBC sinks**: `unwrap` (`ExtractNewRecordState`, `delete.handling.mode: drop`) then prefix-stripping `RegexRouter`; upsert for mutable tables, insert-only for `ledger_entries`; the mutable sink additionally drops tombstones (`drop.tombstones: true`) and neither sink sets `delete.enabled` — an `accounts`/`settings` removal travels as a `deleted_at` update and a hard delete does not propagate, while the ledger sink stays insert-only and its DELETE is refused by a trigger, so a delete never reaches or overwrites a ledger row; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
+- **`apply_consumer.py`**: `INSERT IGNORE` for `ledger_entries`, upsert for `accounts`/`settings`; strips `origin_node` and `created_at`; one commit per record; keeps a per-row `(partition, offset)` watermark and skips a record at or below it, so a replayed or reordered update cannot overwrite a newer row — including clearing `deleted_at`. Not runnable as a service as committed: `main()` is a stub, and the consumer loop and retry path exist only as comments
 - **`x10_push.php`**: prepared statements, omits `id`, wraps batches in a transaction with rollback on exception; not runnable as committed (duplicate `<?php`, `$records` undefined)
-- **Tests**: `scripts/test_coins_check.py` (pytest) covers age-source parsing, the exit codes and statuses above, and the floor-to-zero case; there is no 80-row fixture table in this repository
+- **Tests**: `scripts/test_coins_check.py` (pytest) covers age-source parsing, the exit codes and statuses above, and the floor-to-zero case; `scripts/test_apply_consumer.py` (pytest) covers the stale-record guard, failed-apply behaviour and the unchanged ledger/immutable-column paths, against a fake connection rather than a database; there is no 80-row fixture table in this repository
 - **Runbook**: one-page operator checklist; pointers to the database-options commands; this README has no cPanel section
 
 ## Install, upgrade, update
@@ -92,13 +94,18 @@ Every check in this bundle shares one vocabulary: `0` PASS, `1` FAIL, `2` HARNES
 ## What is not done yet
 
 The install and upgrade run, and the connectors' registration on the three nodes, are still
-outstanding. `scripts/recon_check.py` is not in this repository: it is **operator-supplied** from
-the working project, and until it lands `recon` reports `3 BLOCKED` with `verify` inheriting that
-code. What it has to do is stated in `deploy/DEPOSIT.md` step 7 — read-only, compares each node's
-ledger against the others and reports divergence, takes `RECON_HOST`/`RECON_TOKEN` from the
-config the wrapper exports, and returns only `0` PASS (compared, no drift), `1` FAIL (drift),
+outstanding. `scripts/recon_check.py` is written, but it is not installed on any machine yet: it
+has to be copied to `/usr/local/bin` and given `RECON_HOST`/`RECON_TOKEN` in `/etc/recon/config`
+before the hourly wrapper can read anything, so `recon` reports `2 HARNESS ERROR` (empty
+`RECON_HOST`/`RECON_TOKEN`) with `verify` inheriting that code. Its contract is `deploy/DEPOSIT.md` step 7 — read-only, compares each node's
+ledger against the others and reports divergence, and the live key sets of `accounts` and
+`settings` once `sql/soft-delete.sql` is applied; it takes its inputs from the environment and
+returns only `0` PASS (compared, no drift), `1` FAIL (drift),
 `2` HARNESS ERROR (could not read or compare), `3` BLOCKED, `4` NOT RUN or `64` usage, never
-reporting `0` for "could not read". `scripts/explorer_check.py` is missing too, so that gate check
-is skipped. The full list — including the credential-shaped literals in the connector
+reporting `0` for "could not read". `scripts/explorer_check.py` is missing too, so that gate
+check cannot run: `scripts/gate.py` and the shell gate in `deploy/bootstrap-deploy.sh` both detect
+the absent file and exit `2 HARNESS ERROR` naming it,
+rather than letting the step count as `4 NOT RUN` — a `4` ranks below a failure and would let the
+gate pass without the check. The full list — including the credential-shaped literals in the connector
 configs and docs and the missing `origin_node` — is under "Gaps in the deposit as it stands" in
 `deploy/DEPOSIT.md`. Nothing has been deployed to or executed on any node.

@@ -13,8 +13,9 @@
 # only reported, never asserted: it is the machine's own state, and its NOT RUN
 # readings are pinned by the decision table instead. install and upgrade are
 # judged on the deposit alone, so they must reach 4 whatever the gate says;
-# recon is checked against its own code too (3 while scripts/recon_check.py is
-# missing), and verify against the worst of that and its NOT RUN checks.
+# recon is checked against its own code too (2 on a machine with no
+# RECON_HOST/RECON_TOKEN, as here), and verify against the worst of that and its
+# NOT RUN checks.
 #
 # Exit: 0 every check passed,
 #       1 a check failed, 2 the harness could not run, 64 usage.
@@ -78,6 +79,10 @@ cp deploy/secrets.env.example deploy/secrets.env
 check "step 1: cp deploy/secrets.env.example exits 0" 0 $?
 sed -i -E '/^[A-Z_]+=/ s/=.*/=placeholder/' deploy/secrets.env
 sed -i 's/^RECON_SCHEDULE_MINS=placeholder/RECON_SCHEDULE_MINS=15/' deploy/secrets.env
+# The example's last line carries no trailing newline and sed keeps it that
+# way; without this, the first probe below would be appended to it instead
+# of starting a line of its own.
+[ -n "$(tail -c 1 deploy/secrets.env)" ] && printf '\n' >> deploy/secrets.env
 
 out=$(git check-ignore -v deploy/secrets.env)
 check "step 1: git check-ignore exits 0" 0 $?
@@ -87,6 +92,24 @@ case $out in
 esac
 check "step 1: git status --porcelain prints nothing" "" \
   "$(git status --porcelain -- deploy/secrets.env)"
+
+# --- step 1: a quoted blank is not a value ----------------------------------
+# load_secrets trims surrounding whitespace and one layer of matching quotes,
+# and check_secrets rejects whatever is empty after that. Each probe appends its
+# line (the last assignment wins), removes it again, and goes through
+# deploy/deploy install: the real preflight and loader, not a copy of them.
+probe_secret() { # raw value, label, expected exit code
+  printf 'MYSQL_PASSWORD=%s\n' "$1" >> deploy/secrets.env
+  deploy/deploy install NODE="$NODE" >"$WORK/secrets-probe.log" 2>&1
+  check "step 1: $2" "$3" $?
+  sed -i '$d' deploy/secrets.env
+}
+probe_secret "''" 'a quoted empty MYSQL_PASSWORD is BLOCKED (3)' 3
+probe_secret '" "' 'a quoted blank MYSQL_PASSWORD is BLOCKED (3)' 3
+probe_secret '   ' 'a whitespace-only MYSQL_PASSWORD is BLOCKED (3)' 3
+probe_secret '"s3cret"' 'a quoted MYSQL_PASSWORD still passes preflight' 4
+probe_secret "'p a s s'" 'a quoted MYSQL_PASSWORD with spaces still passes' 4
+probe_secret 'abc"def' 'an interior quote is not a quoting pair' 4
 
 # ---------------------------------------------------------------- step 2
 
@@ -219,9 +242,10 @@ pass "step 15: gate reports $gate_rc (the machine's code; see the decision table
 
 # --- the gate's fallback for a machine without scripts/gate.py --------------
 # That branch runs the three commands main called -- selftest, explorer, coins --
-# from /opt/scripts, in order, worst severity wins, a missing command skipped as
-# NOT RUN. A copy of deploy/ has no scripts/ beside it, and OPT_SCRIPTS points
-# the branch at a stand-in instead of writing to /opt.
+# from /opt/scripts, in order, worst severity wins, a missing command reported as
+# HARNESS ERROR (2) rather than skipped, the way scripts/gate.py reports a
+# missing script. A copy of deploy/ has no scripts/ beside it, and OPT_SCRIPTS
+# points the branch at a stand-in instead of writing to /opt.
 FB_TREE=$(mktemp -d "${TMPDIR:-/tmp}/gate-fallback.XXXXXX") || {
   printf 'HARNESS ERROR: cannot create a temporary fallback directory\n' >&2
   exit 2
@@ -253,13 +277,13 @@ check "fallback: commands run in the order selftest, explorer, coins" \
 rm -f "$FB_TREE/bin/explorer.sh"
 : >"$ORDER"
 fb_gate "$FB_TREE/skip.log"
-check "fallback: a missing command does not change the worst code" 3 $?
+check "fallback: the missing command is the worst code (2 > 3 in rc_rank)" 2 $?
 check "fallback: the remaining two still run in order" \
   "selftest.sh coins-check.sh " "$(tr '\n' ' ' <"$ORDER")"
-if grep -q 'explorer.sh: NOT RUN' "$FB_TREE/skip.log"; then
-  pass "fallback: the missing command is named as NOT RUN"
+if grep -q 'explorer.sh: HARNESS ERROR' "$FB_TREE/skip.log"; then
+  pass "fallback: the missing command is named as a harness error"
 else
-  fail "fallback: the missing command is not named as NOT RUN"
+  fail "fallback: the missing command is not named as a harness error"
 fi
 
 fb_script explorer.sh 0

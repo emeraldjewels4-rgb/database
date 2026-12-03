@@ -9,17 +9,44 @@ name: Cross-Repo Byte-Identity Check
 
 on:
   push:
-    branches: [main]
+    # Every branch head pushed under freebuff/** gets a run of its own, so a
+    # commit is checked even when its pull_request event never arrives. Added
+    # on 2026-12-02 after pull_request runs stopped being created for branch
+    # heads on this repository: pushes and PR head updates produced no run at
+    # all, while Actions stayed enabled and the workflow stayed active.
+    branches: [main, 'freebuff/**']
   pull_request:
     branches: [main]
-  # Manual trigger. Added after pull_request runs stopped being created for
-  # this repository on 2026-12-02 (pushes to branches and PR head updates
-  # produced no run at all, while Actions stayed enabled and the workflow
-  # stayed active). A dispatch runs this file against any ref, which is the
-  # only way to get a conclusion attached to a commit when the automatic
-  # events do not arrive:
-  #   gh workflow run byte-identity-check.yml --ref <branch>
+  # Manual trigger for re-running a commit, checking an arbitrary ref, or
+  # checking a PR's merge ref. pull_request remains the automatic path. On
+  # 2026-12-02 runs were reported as missing, but they had only been queued:
+  # runs appeared 1-24 minutes after their head commits with Actions enabled
+  # and the workflow active. A dispatch reads the workflow file at the selected
+  # ref, so an older PR branch whose copy predates this trigger cannot be
+  # selected directly. The inputs let a run started from main check any branch,
+  # tag or commit SHA, or a PR's merge ref:
+  #   gh workflow run byte-identity-check.yml --ref main -f ref=<sha>
+  #   gh workflow run byte-identity-check.yml --ref main -f pr=<number>
+  # A ref dispatch checks that ref and reports on its HEAD. A pr dispatch
+  # checks refs/pull/<number>/merge and reports on the PR's head SHA. Set only
+  # one of ref and pr; leave both empty to check the selected ref.
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit SHA to check (blank unless pr is set)"
+        required: false
+        type: string
+        default: ""
+      pr:
+        description: "PR number to check at its merge ref (instead of ref)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: read
 
 # The runner image is pinned to an explicit OS version for the same goal as the
 # action pins: keep CI from changing on its own. `ubuntu-latest` is a moving
@@ -32,11 +59,55 @@ jobs:
   check-byte-identity:
     runs-on: ubuntu-26.04
     steps:
+      - name: Validate dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REF_INPUT: ${{ github.event.inputs.ref }}
+          PR_INPUT: ${{ github.event.inputs.pr }}
+        run: |
+          set -euo pipefail
+          if [ -n "$REF_INPUT" ] && [ -n "$PR_INPUT" ]; then
+            echo "::error::Set either ref or pr, not both."
+            exit 1
+          fi
+
+      - name: Resolve the PR merge ref and head SHA
+        id: pr
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.inputs.pr }}
+        run: |
+          set -euo pipefail
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*)
+              echo "::error::pr must be a PR number."
+              exit 1
+              ;;
+          esac
+
+          pr=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+          state=$(jq -r '.state' <<< "$pr")
+          if [ "$state" != "open" ]; then
+            echo "::error::PR #$PR_NUMBER is $state; only open PRs have a merge ref."
+            exit 1
+          fi
+
+          # Capture the head before checking out the merge ref, so the mirror
+          # reports on the PR head even if the merge-ref checkout fails.
+          head_sha=$(jq -r '.head.sha' <<< "$pr")
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "merge_ref=refs/pull/$PR_NUMBER/merge" >> "$GITHUB_OUTPUT"
+
       # actions/checkout v5.1.0 — node24, so the Node 20 deprecation warning is
       # gone. Needs runner 2.327.1 or later, which the ubuntu-26.04 image provides.
+      # For a PR-number dispatch, the resolved merge ref is checked out; for a
+      # raw ref dispatch, the existing ref-or-github.ref behavior is unchanged.
       - name: Checkout this repo (database)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
+          ref: ${{ steps.pr.outputs.merge_ref || github.event.inputs.ref || github.ref }}
           path: this-repo
 
       # Same commit as above: both checkouts must move together.
@@ -81,3 +152,52 @@ jobs:
 
           echo ""
           echo "All shared files are byte-identical. ✓"
+
+      # A dispatch runs on the selected ref, usually main, so its own check is
+      # attached there. A raw ref reports on its HEAD. A PR-number dispatch
+      # reports on the head SHA captured before checkout, even though the
+      # comparison read the merge ref, so the PR check matches the commit a
+      # green result is for.
+      - name: Report the conclusion on the PR head or requested ref
+        if: always() && github.event_name == 'workflow_dispatch' && (github.event.inputs.ref != '' || github.event.inputs.pr != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_REF: ${{ github.event.inputs.ref }}
+          PR_NUMBER: ${{ github.event.inputs.pr }}
+          PR_HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          JOB_STATUS: ${{ job.status }}
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$PR_NUMBER" ]; then
+            if [ -z "$PR_HEAD_SHA" ]; then
+              echo "No head SHA resolved for PR #$PR_NUMBER; cannot report."
+              exit 1
+            fi
+            head_sha="$PR_HEAD_SHA"
+            target_ref="refs/pull/$PR_NUMBER/merge"
+          else
+            # The checkout resolved the branch, tag or SHA, so HEAD is the
+            # exact commit the comparison read.
+            head_sha=$(git -C this-repo rev-parse --verify HEAD)
+            target_ref="$TARGET_REF"
+          fi
+
+          case "$JOB_STATUS" in
+            success) conclusion=success ;;
+            failure) conclusion=failure ;;
+            cancelled) conclusion=cancelled ;;
+            *) conclusion=neutral ;;
+          esac
+
+          jq -n \
+            --arg name "check-byte-identity" \
+            --arg head_sha "$head_sha" \
+            --arg conclusion "$conclusion" \
+            --arg details_url "$DETAILS_URL" \
+            --arg title "Byte identity: $conclusion" \
+            --arg summary "Dispatched byte-identity check for $target_ref at $head_sha." \
+            '{name: $name, head_sha: $head_sha, status: "completed", conclusion: $conclusion, details_url: $details_url, output: {title: $title, summary: $summary}}' \
+            | gh api --method POST "repos/$GH_REPO/check-runs" --input -
