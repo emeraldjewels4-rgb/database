@@ -97,7 +97,12 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   a `BEFORE DELETE` trigger, `ledger_entries_no_delete`, that refuses any DELETE with SQLSTATE
   45000 (`ledger_entries is insert-only: insert a reversal entry instead of deleting a row`).
   The balance moves only by inserting an entry, which is why a correction is a reversal row and
-  not a delete. The trigger is row-level, so a DELETE that matches no row is still a no-op.
+  not a delete. The trigger is row-level, so a DELETE that matches no row is still a no-op. Two
+  limits follow from where it runs: row-based replication does not re-fire it on a replica — a
+  replicated delete is a row change, and triggers run only where the statement ran — so the sink's
+  delete policy, not this trigger, is what keeps a delete off another node; and `TRUNCATE`/`DROP`
+  do not fire `BEFORE DELETE` triggers at all, which the grant set covers instead (the documented
+  `scan` user has SELECT, INSERT and UPDATE, no DELETE and no DROP).
   `sql/schema.sql`'s insert/delete behaviour is covered by the `Schema Check (MariaDB)` workflow,
   which applies the schema to a throwaway MariaDB and asserts exactly that.
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
