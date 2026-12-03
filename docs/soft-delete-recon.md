@@ -45,8 +45,9 @@ Key identity comes from each node's actual `PRIMARY KEY`
 (`sql/verify-keys.sql` prints it), because `sink-mutable.json` uses
 `pk.mode: record_key` — the Kafka record key *is* that primary key — and because
 neither table's DDL is in this repository. A checker that guesses a key column
-compares the wrong rows, so a node reporting `** NO PRIMARY KEY **` fails closed
-as `3 BLOCKED` rather than reporting "no drift".
+compares the wrong rows, so a table with no primary key fails closed as
+`3 BLOCKED`, naming it — `<host>: <table> has no primary key; the live key set
+cannot be compared` — rather than reporting "no drift".
 
 ## Reporting deleted keys
 
