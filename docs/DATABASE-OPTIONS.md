@@ -201,12 +201,14 @@ The two sinks then differ, because the tables differ in kind:
 - `sink-ledger.json` sets neither `delete.enabled` nor `pk.mode`, and its unwrap drops delete
   events. `ledger_entries` stays insert-only, and `sql/schema.sql` enforces it: the
   `ledger_entries_no_delete` trigger refuses any DELETE with SQLSTATE 45000, so the deletion fails
-  where it is attempted and no row disappears from any node. Divergence is what a node without that
-  guard would produce, not what this design does: a node where `sql/schema.sql` was never applied,
-  or a delete that arrives through row-based replication, which applies a row change and does not
-  re-fire the replica's trigger. `TRUNCATE`/`DROP` do not fire a `BEFORE DELETE` trigger at all
-  either; the grant set is what keeps those out of reach, since the documented user has no DELETE
-  and no DROP.
+  where it is attempted and the row stays on every node. That guard has two limits: `TRUNCATE` and
+  `DROP` do not fire a `BEFORE DELETE` trigger at all (the grant set is what keeps them out of
+  reach — the documented user has no DELETE and no DROP), and row-based replication applies a
+  replica's row changes without re-firing the replica's trigger, so a delete replicated onto
+  another node would not be refused there. That is why the sink dropping delete events still
+  matters: keeping the delete event from reaching another node is what stops the second case, and
+  it is also why a node that never applied `sql/schema.sql` diverges silently — verify the trigger
+  per node with "DB Verify" above.
 
 Compaction is **conditional**: the tombstone is what would let a compacted topic drop the key, but
 no `cleanup.policy` or `delete.retention.ms` is set in this repository, so whether and when such a
