@@ -142,8 +142,9 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   - `sink-mutable.json` keeps `insert.mode: upsert` with `pk.mode: record_key` and an empty
     `pk.fields`, which `upsert` requires. Re-creating a soft-deleted row **revives** it rather than
     failing: the row still holds its unique key, so the upsert clears `deleted_at`.
-  - `ledger_entries` gets no `deleted_at`, and a ledger row cannot be deleted at all:
-    `sql/schema.sql`'s `ledger_entries_no_delete` trigger refuses the DELETE with SQLSTATE 45000.
+  - `ledger_entries` gets no `deleted_at`, and a ledger row cannot be deleted:
+    `sql/schema.sql`'s `ledger_entries_no_delete` trigger refuses the DELETE of a row it matches
+    with SQLSTATE 45000.
     A wrong entry is corrected by inserting a reversal row (`amount = -original_amount`), which
     `balance_after_insert` applies.
   - `sink-ledger.json` stays insert-only on purpose (`insert.mode: insert`, neither

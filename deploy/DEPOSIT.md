@@ -104,7 +104,8 @@ as well.
 - [ ] Copy from the working project.
 - [ ] Check: defines the insert-only `ledger_entries` table and the trigger-maintained
       `cached_balance` (the two objects the README names), with `balance_after_insert` and
-      `ledger_entries_no_delete` — the second refuses a DELETE — and no `balance_after_delete`.
+      `ledger_entries_no_delete` — the second refuses a DELETE of a row it matches — and no
+      `balance_after_delete`.
       No `DROP TABLE`, no data values, and no definition for `accounts`/`settings` — their keys
       are unrecorded, so `sql/verify-keys.sql` reports them instead of a guessed schema.
 - [ ] Note whether this file is install-only or also carries the additive upgrade statements;
@@ -133,7 +134,7 @@ files are written per node, and preflight prefers the per-node file when both ex
 - [ ] `deploy/connectors/sink-ledger.json` (or `sink-<node>-ledger.json`) — JDBC sink, insert-only
       ledger. It sets no `delete.enabled` and no `pk.mode`, and its unwrap drops delete events, so
       a delete never reaches a ledger row — and `sql/schema.sql`'s `ledger_entries_no_delete`
-      trigger refuses one at the database as well.
+      trigger refuses a DELETE of a row it matches at the database as well.
 - [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
       would use (upgrade re-registers under the same names).
 - [ ] Check: both sinks list `unwrap` first in `transforms`, with
