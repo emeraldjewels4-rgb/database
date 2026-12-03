@@ -85,7 +85,8 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
   `REPLICATION SLAVE, REPLICATION CLIENT ON *.*`. The replication pair is what Debezium's binlog
   reader needs; a host granted only the first line leaves the source connector unable to read.
-- `ledger_entries` is insert-only by convention: `BIGINT AUTO_INCREMENT` primary key,
+- `ledger_entries` holds insert-only rows (the `ledger_entries_no_delete` trigger below
+  enforces it): `BIGINT AUTO_INCREMENT` primary key,
   `origin_node ENUM('windows','linux','x10')`, indexes on origin and timestamp.
 - `cached_balance` holds one row per `origin_node`, maintained by the single trigger
   `balance_after_insert` (`balance + NEW.amount`). It is an upsert: the first ledger entry for an
