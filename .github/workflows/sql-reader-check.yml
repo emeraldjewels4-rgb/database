@@ -9,9 +9,21 @@
 # on a SELECT that reads either table without `deleted_at IS NULL` (or the
 # deliberate `IS NOT NULL` inverse used to count removed rows).
 #
-# Out of scope by design, and stated in the script's docstring: SQL whose table
-# name is interpolated from a variable never has the table next to FROM, so it
-# cannot be matched. That is a convention guard, not a SQL parser.
+# A table name that is not written next to FROM is handled rather than skipped,
+# because the only real reader in this repository builds its SQL that way:
+# `scripts/recon_check.py`'s live read is `FROM \`{table}\` WHERE deleted_at IS
+# NULL`, built inside a function whose `table` parameter is the loop variable
+# over `accounts`/`settings`. A module constant or a `.format(...)` argument is
+# resolved to its value first; a table that stays a placeholder is covered when
+# the statement constrains `deleted_at` (and printed as a NOTE, so the reader is
+# visible in the log), and is a failure when it does not, since the check cannot
+# then show the table is not one of the two.
+#
+# `scripts/test_sql_reader_check.py` pins the important half: it calls the real
+# `live_snapshot()` with its node helpers faked, captures the SQL it would send,
+# and asserts both that the filter is there and that the check would flag the
+# same statement if it were not. The tests run below, so the interpolated read
+# cannot become invisible to both the check and its tests.
 
 name: Soft-Delete Reader Check
 
@@ -37,3 +49,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/sql_reader_check.py
+
+      # Standard library only: no pytest install, and the same command works
+      # locally. These assert the check against recon_check.py's own read,
+      # including that unfiltered, the check flags it.
+      - name: The check and recon_check's mutable read are tested together
+        run: |
+          set -euo pipefail
+          python3 -m unittest scripts.test_sql_reader_check -v

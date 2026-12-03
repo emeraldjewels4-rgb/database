@@ -45,6 +45,10 @@ statement early. Resolution covers the shapes this repository uses (constants,
 `.format`, f-strings on constants); a table name computed at runtime is
 reported as unknown, not guessed. This is a convention guard, not a SQL parser.
 
+`test_*.py` modules are not scanned. Their SQL literals are fixtures about a
+check — including deliberately unfiltered statements that must stay unfiltered
+to prove the check flags them — not reads of a node.
+
 Exit codes, following the repository's convention:
     0  PASS          every reader found constrains deleted_at
     1  FAIL          at least one reader does not
@@ -72,6 +76,7 @@ PY_SUFFIXES = (".py",)
 RAW_SUFFIXES = (".sh", ".php")
 MARKDOWN_SUFFIXES = (".md",)
 
+TEST_MODULE = re.compile(r"^test_")
 SQL_KEYWORD = re.compile(r"\bselect\b", re.I)
 TABLE_REF = re.compile(
     r"\b(?:from|join)\s+(?:`?\w+`?\s*\.\s*)?`?(?:accounts|settings)`?\b",
@@ -274,6 +279,8 @@ def files_under(path):
 def scan_file(path, findings, notes):
     suffix = os.path.splitext(path)[1].lower()
     if suffix not in PY_SUFFIXES + RAW_SUFFIXES + MARKDOWN_SUFFIXES + SQL_SUFFIXES:
+        return 0
+    if suffix in PY_SUFFIXES and TEST_MODULE.match(os.path.basename(path)):
         return 0
     try:
         with open(path, encoding="utf-8") as handle:
