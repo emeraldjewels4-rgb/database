@@ -94,17 +94,15 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   and it starts empty by design — the first insert fills it.
 - There is no trigger that compensates a removal, and no `balance_after_delete`: a ledger row
   records that money moved, so a delete must not move the balance. Instead `sql/schema.sql` adds
-  a `BEFORE DELETE` trigger, `ledger_entries_no_delete`, that refuses any DELETE with SQLSTATE
-  45000 (`ledger_entries is insert-only: insert a reversal entry instead of deleting a row`).
+  a `BEFORE DELETE` trigger, `ledger_entries_no_delete`, that refuses the DELETE of every row it
+  matches with SQLSTATE 45000 (`ledger_entries is insert-only: insert a reversal entry instead of
+  deleting a row`).
   The balance moves only by inserting an entry, which is why a correction is a reversal row and
-  not a delete. The trigger is row-level, so a DELETE that matches no row is still a no-op. Two
-  limits follow from where it runs: row-based replication does not re-fire it on a replica — a
-  replicated delete is a row change, and triggers run only where the statement ran — so the sink's
-  delete policy, not this trigger, is what keeps a delete off another node; and `TRUNCATE`/`DROP`
-  do not fire `BEFORE DELETE` triggers at all, which the grant set covers instead (the documented
-  `scan` user has SELECT, INSERT and UPDATE, no DELETE and no DROP).
-  `sql/schema.sql`'s insert/delete behaviour is covered by the `Schema Check (MariaDB)` workflow,
-  which applies the schema to a throwaway MariaDB and asserts exactly that.
+  not a delete. The trigger is row-level, so a DELETE that matches no row is still a no-op. Its
+  rationale and the two limits it cannot close — a delete applied by row-based replication on a
+  replica, and `TRUNCATE`/`DROP` — are stated once, beside the trigger in `sql/schema.sql`, and
+  not repeated here. The `Schema Check (MariaDB)` workflow applies the schema to a throwaway
+  MariaDB and asserts the refusal and the balance behaviour.
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
   `AUTO_INCREMENT`, and no `auto_increment_offset`/`increment` is set anywhere. Two nodes can
   mint the same `id`.

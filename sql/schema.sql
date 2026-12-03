@@ -64,6 +64,10 @@ ON DUPLICATE KEY UPDATE
 --     neither is refused here. The documented grant set is what keeps them out
 --     of reach: the `scan` user has SELECT, INSERT and UPDATE, no DELETE, no
 --     DROP.
+--
+-- This comment is the one place the guard's rationale and those limits are
+-- stated. docs/runbook.md and docs/DATABASE-OPTIONS.md point here rather than
+-- restating them.
 CREATE TRIGGER ledger_entries_no_delete
 BEFORE DELETE ON ledger_entries
 FOR EACH ROW

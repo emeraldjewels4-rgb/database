@@ -43,9 +43,9 @@ ALTER TABLE IF EXISTS settings
 -- adding it there would discard the marker and the column would never be set on
 -- the replica.
 --
--- `ledger_entries` gets no such column: a ledger row records that money moved,
--- is corrected by a reversal entry rather than by being hidden, and
--- sql/schema.sql's `ledger_entries_no_delete` trigger rejects a DELETE outright.
+-- `ledger_entries` gets no such column: there is nothing to hide and nothing to
+-- filter. The reason, and the limits of the guard that enforces it, are stated
+-- once beside the `ledger_entries_no_delete` trigger in sql/schema.sql.
 
 -- Reading the tables once the column exists:
 --
