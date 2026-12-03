@@ -101,7 +101,10 @@ as well.
 - [ ] Check: contains the create / user / grant / ingest / refresh / verify commands, and no
       password literals — commands read their credentials from `deploy/secrets.env`. The copy in
       this repository carries the placeholder `'strong_password'`, which the operator replaces;
-      see "Gaps in the deposit as it stands".
+      see "Gaps in the deposit as it stands". `deploy/dry-run.sh` replays this check: it passes
+      only while every `IDENTIFIED BY` value is that named placeholder (`strong_password`, or
+      `PASSWORD` as the runbook uses) and the page still carries the create/user/grant/ingest/
+      refresh/verify commands; a different literal or a missing command fails the replay.
 
 ### 3. `sql/schema.sql`
 
@@ -421,7 +424,7 @@ be exactly what this document exists to prevent.
 | `deploy/connectors/source-mariadb.json` | config key `"database.password": "PLACEHOLDER"` | operator, from `CONNECT_SOURCE_DB_PASSWORD` in `deploy/secrets.env`, at registration | a placeholder, so step 5 accepts it; a real value here would be the defect |
 | `deploy/connectors/sink-mutable.json`, `deploy/connectors/sink-ledger.json` | config key `"connection.password": "PASSWORD"` | operator, from `CONNECT_SINK_DB_PASSWORD` | same |
 | `deploy/connectors/source-mariadb.json` | no `origin_node`; the `dropOrigin` transform *removes* the field (`RemoveField$SPECIFIED`) instead of dropping other nodes' events | operator, per node, recorded in `docs/runbook.md` | step 5 checks the registration rather than the file; `OriginNodePredicate` cannot act until the transform is reconciled upstream |
-| `docs/DATABASE-OPTIONS.md`, section "DB Create / User / Grant" | `CREATE USER … IDENTIFIED BY 'strong_password'` | operator, from the database user they create | step 2 flags the literal |
+| `docs/DATABASE-OPTIONS.md`, section "DB Create / User / Grant" | `CREATE USER … IDENTIFIED BY 'strong_password'` | operator, from the database user they create | `deploy/dry-run.sh` step 2 accepts only that named placeholder; any other `IDENTIFIED BY` literal fails the replay |
 | `docs/DATABASE-OPTIONS.md`, section "Kafka Connect Commands" | the connector JSON embedded in the page carries `"PASSWORD"` | operator | same as the connector files |
 | `docs/runbook.md`, "Node Provisioning" → "MariaDB per node" | `IDENTIFIED BY 'PASSWORD'` | operator | same, in the node-provisioning steps |
 
@@ -432,7 +435,7 @@ and `install` / `upgrade` no longer depend on the machine's gate, so they are un
 
 `deploy/dry-run.sh` replays the steps that need no operator: it copies this checkout to a
 temporary directory, writes `deploy/secrets.env` from the example, then runs the checks from
-steps 1, 5, 9 and 10 and the four commands from step 15 against the deposit as it stands here
+steps 1, 2, 5, 9 and 10 and the four commands from step 15 against the deposit as it stands here
 — no stub files and no invented connector names. It exits `0` when every check passes and
 `install` / `upgrade` / `verify` / `recon` report `4/4/4/4`, `1` when one of them does not
 (leaving the scratch tree and its logs behind for reading), and `2` when the harness itself

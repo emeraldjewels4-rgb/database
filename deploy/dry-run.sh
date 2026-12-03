@@ -6,7 +6,7 @@
 # stands here — no stub files and no invented connector names — plus the four
 # deploy commands from step 15.
 #
-# Covers steps 1, 5, 9, 10 and 15, the gate's /opt/scripts fallback against a
+# Covers steps 1, 2, 5, 9, 10 and 15, the gate's /opt/scripts fallback against a
 # stand-in directory, and its decision table (deploy/test-gate-cases.sh). Step
 # 14's staging guards need a commit and are not replayed; nothing here writes to
 # this checkout. The pre-deploy gate is run as its own target and its code is
@@ -110,6 +110,74 @@ probe_secret '   ' 'a whitespace-only MYSQL_PASSWORD is BLOCKED (3)' 3
 probe_secret '"s3cret"' 'a quoted MYSQL_PASSWORD still passes preflight' 4
 probe_secret "'p a s s'" 'a quoted MYSQL_PASSWORD with spaces still passes' 4
 probe_secret 'abc"def' 'an interior quote is not a quoting pair' 4
+
+# ---------------------------------------------------------------- step 2
+
+# The SQL page may carry commands but not a usable credential. The one literal
+# DEPOSIT.md allows is the named placeholder recorded under "Gaps in the
+# deposit as it stands"; any other IDENTIFIED BY value is a password sitting in
+# a tracked file, and fails here rather than on a node.
+sql_page=
+for candidate in docs/DATABASE-OPTIONS.md deploy/DATABASE-OPTIONS.md; do
+  if [ -f "$candidate" ]; then
+    sql_page=$candidate
+    break
+  fi
+done
+
+if [ -z "$sql_page" ]; then
+  fail "step 2: no DATABASE-OPTIONS.md under docs/ or deploy/"
+else
+  literals=$(grep -hoE "IDENTIFIED BY '[^']*'" "$sql_page" \
+    | sed -E "s/^IDENTIFIED BY '(.*)'\$/\1/" | sort -u)
+  if [ -z "$literals" ]; then
+    pass "step 2: $sql_page has no IDENTIFIED BY literal"
+  else
+    display=${literals//$'\n'/ }
+    unexpected=$(printf '%s\n' "$literals" | grep -vxE 'strong_password|PASSWORD' || true)
+    if [ -z "$unexpected" ]; then
+      pass "step 2: $sql_page keeps the named placeholder ($display)"
+    else
+      fail "step 2: $sql_page carries a password literal: ${unexpected//$'\n'/ }"
+    fi
+  fi
+
+  # The step also requires the command set, not just the credential. The checks
+  # are scoped to the section each command belongs to, so moving a command out
+  # of its section does not count. MariaDB has no materialized views, so the
+  # corrected "DB Ingest / Refresh" section re-reads cached_balance with SELECT;
+  # the refresh check accepts that or a REFRESH statement.
+  section_of() { # heading
+    awk -v heading="## $1" '
+      $0 == heading { inside = 1; next }
+      inside && /^## / { exit }
+      inside { print }
+    ' "$sql_page"
+  }
+
+  required_step_2=(
+    "create (CREATE DATABASE)|DB Create / User / Grant|^CREATE DATABASE[[:space:]]"
+    "user (CREATE USER)|DB Create / User / Grant|^CREATE USER[[:space:]]"
+    "grant (GRANT)|DB Create / User / Grant|^GRANT[[:space:]]"
+    "ingest (a statement in DB Ingest / Refresh)|DB Ingest / Refresh|^[A-Z]+[[:space:]]"
+    "refresh (SELECT/REFRESH in DB Ingest / Refresh)|DB Ingest / Refresh|^(SELECT|REFRESH)[[:space:]]"
+    "verify (SELECT in DB Verify)|DB Verify|^SELECT[[:space:]]"
+  )
+  missing_step_2=()
+  for entry in "${required_step_2[@]}"; do
+    name=${entry%%|*}
+    rest=${entry#*|}
+    heading=${rest%%|*}
+    pattern=${rest#*|}
+    section=$(section_of "$heading")
+    printf '%s\n' "$section" | grep -qE "$pattern" || missing_step_2+=("$name")
+  done
+  if [ ${#missing_step_2[@]} -eq 0 ]; then
+    pass "step 2: $sql_page carries the create/user/grant/ingest/refresh/verify commands"
+  else
+    fail "step 2: $sql_page is missing the command(s): $(printf '%s, ' "${missing_step_2[@]}" | sed 's/, $//')"
+  fi
+fi
 
 # ---------------------------------------------------------------- step 5
 
