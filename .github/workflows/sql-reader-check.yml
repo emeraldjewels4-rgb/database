@@ -1,0 +1,39 @@
+# Fails when a reader of `accounts` or `settings` does not constrain
+# `deleted_at`, so a future unfiltered query is caught by CI instead of by
+# someone remembering the convention.
+#
+# The soft-delete design keeps a removed row: `deleted_at` is set and the row
+# stays visible to any query that does not filter it, so an unfiltered reader
+# silently reports removed rows as live. `scripts/sql_reader_check.py` scans the
+# literal SQL in `scripts/` and the fenced `sql` examples in `docs/`, and fails
+# on a SELECT that reads either table without `deleted_at IS NULL` (or the
+# deliberate `IS NOT NULL` inverse used to count removed rows).
+#
+# Out of scope by design, and stated in the script's docstring: SQL whose table
+# name is interpolated from a variable never has the table next to FROM, so it
+# cannot be matched. That is a convention guard, not a SQL parser.
+
+name: Soft-Delete Reader Check
+
+on:
+  push:
+    branches: [main, 'freebuff/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  readers:
+    runs-on: ubuntu-26.04
+    steps:
+      # actions/checkout v5.1.0, the same commit byte-identity-check.yml pins:
+      # a tag is a moving pointer, the commit is not.
+      - name: Checkout this repo (database)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
+      - name: Readers of accounts/settings must constrain deleted_at
+        run: |
+          set -euo pipefail
+          python3 scripts/sql_reader_check.py
