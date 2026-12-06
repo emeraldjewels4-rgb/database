@@ -175,3 +175,17 @@ class TestUnchangedBehaviour:
         conn = FakeConn()
         assert apply_record(conn, "invoices", LIVE_ROW, position=(0, 1)) is False
         assert conn.executed == []
+
+
+class TestIdentifierValidation:
+    def test_invalid_column_is_refused_before_sql(self):
+        """A column name from the record cannot add SQL syntax."""
+        conn = FakeConn()
+        fields = {"id": 1, "email; DROP TABLE accounts": "a@example.com"}
+        assert apply_record(conn, "accounts", fields, position=(0, 1)) is False
+        assert conn.executed == []
+
+    def test_non_object_fields_are_refused(self):
+        conn = FakeConn()
+        assert apply_record(conn, "accounts", ["id"], position=(0, 1)) is False
+        assert conn.executed == []

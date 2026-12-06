@@ -3,8 +3,10 @@
 // Uses prepared statements, omits `id`, checks errors, wraps batches in transactions
 //
 // Usage: php scripts/x10_push.php < records.json
-// stdin is a JSON array of objects, each with origin_node, amount and timestamp:
-//   [{"origin_node":"x10","amount":"12.5000","timestamp":"2026-12-02 18:00:00"}]
+// stdin is a JSON array of objects, each with amount and timestamp:
+//   [{"amount":"12.5000","timestamp":"2026-12-02 18:00:00"}]
+// The origin is fixed to x10 for this node; an origin_node field in the input
+// is ignored.
 // Exit codes: 0 PASS, 1 FAIL (malformed input, or the database rejected the batch),
 // 3 BLOCKED (a credential is missing or empty). Nothing is written unless every
 // record validates, and the whole batch commits or rolls back as one transaction.
@@ -111,7 +113,6 @@ if (!is_array($records) || !is_list($records)) {
     exit(1);
 }
 
-$ALLOWED_ORIGINS = ["windows", "linux", "x10"];
 $rows = [];
 $errors = [];
 foreach ($records as $index => $record) {
@@ -122,12 +123,6 @@ foreach ($records as $index => $record) {
         continue;
     }
     $record = (array) $record;
-
-    $origin = $record["origin_node"] ?? null;
-    $origin = is_string($origin) ? trim($origin) : null;
-    if ($origin === null || !in_array($origin, $ALLOWED_ORIGINS, true)) {
-        $errors[] = $label . ": origin_node must be one of " . implode(", ", $ALLOWED_ORIGINS);
-    }
 
     $amount = array_key_exists("amount", $record) ? amount_string($record["amount"]) : null;
     if ($amount === null) {
@@ -141,8 +136,8 @@ foreach ($records as $index => $record) {
         $errors[] = $label . ": timestamp must be YYYY-MM-DD HH:MM:SS";
     }
 
-    if ($origin !== null && $amount !== null && $timestamp !== null) {
-        $rows[] = ["origin_node" => $origin, "amount" => $amount, "timestamp" => $timestamp];
+    if ($amount !== null && $timestamp !== null) {
+        $rows[] = ["amount" => $amount, "timestamp" => $timestamp];
     }
 }
 
@@ -182,7 +177,8 @@ try {
         "INSERT INTO ledger_entries (origin_node, amount, timestamp) VALUES (?, ?, ?)"
     );
     foreach ($rows as $row) {
-        $stmt->execute([$row["origin_node"], $row["amount"], $row["timestamp"]]);
+        // This script is the x10 pusher; never trust an origin from stdin.
+        $stmt->execute(["x10", $row["amount"], $row["timestamp"]]);
     }
     $pdo->commit();
     echo "Successfully pushed " . count($rows) . " records to ledger_entries\n";
