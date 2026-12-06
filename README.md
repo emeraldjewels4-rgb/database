@@ -64,7 +64,7 @@ does not include this repository's `.github/`.
 - **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert + soft delete via `deleted_at` for mutable; insert-only for `ledger_entries`, whose deletes are filtered out and refused by a trigger); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
 - **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
 - **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `64` usage (this script never emits `4`; that is a gate-level code); stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is valid (fresh)
-- **Pre-deploy gate**: selftests → explorer → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`
+- **Pre-deploy gate**: selftests → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`. The explorer probe is deliberately not a step: this repository carries no explorer endpoint or payload contract, so a probe here could only be a stub that always passes
 - **Debezium source**: strips `origin_node` from every event via `RemoveField$SPECIFIED`; dropping other nodes' events is not implemented, and `OriginNodePredicate` is not referenced anywhere
 - **JDBC sinks**: `unwrap` (`ExtractNewRecordState`, `delete.handling.mode: drop`) then prefix-stripping `RegexRouter`; upsert for mutable tables, insert-only for `ledger_entries`; the mutable sink additionally drops tombstones (`drop.tombstones: true`) and neither sink sets `delete.enabled` — an `accounts`/`settings` removal travels as a `deleted_at` update and a hard delete does not propagate, while the ledger sink stays insert-only and its DELETE is refused by a trigger, so a delete never reaches or overwrites a ledger row; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
 - **`apply_consumer.py`**: `INSERT IGNORE` for `ledger_entries`, upsert for `accounts`/`settings`; strips `origin_node` and `created_at`; one commit per record; keeps a per-row `(partition, offset)` watermark and skips a record at or below it, so a replayed or reordered update cannot overwrite a newer row — including clearing `deleted_at`. Not runnable as a service as committed: `main()` is a stub, and the consumer loop and retry path exist only as comments
@@ -78,12 +78,13 @@ All three paths are the same entry point, so a node is never brought up by a dif
 procedure than the one used to patch it:
 
 - **install**: fresh node, empty data directory. Run the pre-deploy gate first —
-  `deploy/deploy gate`, no node: selftests, explorer, coins, worst severity wins, skipped
-  checks named (a check that cannot run, or coins finding no timestamp provider, is
-  `NOT RUN` rather than a failure) — then `deploy/bootstrap-deploy.sh` provisions the database, the Connect
+  `deploy/deploy gate`, no node: selftests, coins, worst severity wins, skipped checks named
+  (in the shell gate a check that cannot run — no `pytest`, or coins finding no timestamp
+  provider — is `NOT RUN` rather than a failure) — then `deploy/bootstrap-deploy.sh` provisions
+  the database, the Connect
   worker and the connectors and runs `make verify`. The gate is a separate target because its
-  checks are about the machine (`pytest`, a probe script, a live coins endpoint), not
-  prerequisites for provisioning a node; `install` names it and does not run it.
+  checks are about the machine (`pytest`, a live coins endpoint), not prerequisites for
+  provisioning a node; `install` names it and does not run it.
 - **upgrade**: existing node, same command with schema-only mode; additive migrations only,
   no table drops, connectors re-registered with the same names.
 - **update**: connector config or script change only; `make upgrade` re-applies config and
@@ -108,10 +109,11 @@ ledger against the others and reports divergence, and the live key sets of `acco
 `settings` once `sql/soft-delete.sql` is applied; it takes its inputs from the environment and
 returns only `0` PASS (compared, no drift), `1` FAIL (drift),
 `2` HARNESS ERROR (could not read or compare), `3` BLOCKED, `4` NOT RUN or `64` usage, never
-reporting `0` for "could not read". `scripts/explorer_check.py` is missing too, so that gate
-check cannot run: `scripts/gate.py` and the shell gate in `deploy/bootstrap-deploy.sh` both detect
-the absent file and exit `2 HARNESS ERROR` naming it,
-rather than letting the step count as `4 NOT RUN` — a `4` ranks below a failure and would let the
-gate pass without the check. The full list — including the credential-shaped literals in the connector
+reporting `0` for "could not read". There is no `scripts/explorer_check.py`, and it is not a gate
+step: this repository carries no explorer endpoint, payload shape or credential, so a probe here
+would be a stub that always passes — a verdict nothing produced. `scripts/gate.py` and the shell
+gate in `deploy/bootstrap-deploy.sh` both run selftests and coins only, and a step whose script is
+absent is still `2 HARNESS ERROR` naming the path rather than `4 NOT RUN`, because a `4` ranks
+below a failure and would let the gate pass without it. The full list — including the credential-shaped literals in the connector
 configs and docs and the missing `origin_node` — is under "Gaps in the deposit as it stands" in
 `deploy/DEPOSIT.md`. Nothing has been deployed to or executed on any node.
