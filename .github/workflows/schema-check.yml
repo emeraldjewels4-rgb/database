@@ -252,9 +252,26 @@ jobs:
                VALUES ('x10', -10.0000, NOW())"
           check "balance after the reversal row" "0.0000" "$(balance x10)"
 
-          echo "Guard scope: a DELETE matching no row is still allowed"
-          check "delete of a missing row is a no-op" "0" \
-            "$(sql "DELETE FROM ledger_entries WHERE origin_node='linux'" && ledger_rows linux)"
+          echo "Guard scope: a DELETE matching no row is allowed and touches nothing"
+          # The guard is row-level, so it fires per matched row. A predicate that matches
+          # none -- here on windows, which does have rows, so the statement runs against a
+          # populated table -- must be allowed, report 0 affected rows, and leave every row
+          # and balance as it was. A count for an origin that never had a row could not
+          # show any of that: it is 0 whether the statement ran or not.
+          ledger_before=$(sql "SELECT CONCAT(COUNT(*), ' rows, ', IFNULL(SUM(amount), 0)) FROM ledger_entries")
+          balance_before=$(balance windows)
+          # The client's own stderr stays out of the value: only ROW_COUNT() may reach it.
+          delete_status=0
+          delete_out=$(sql "DELETE FROM ledger_entries WHERE origin_node='windows' AND amount = 9999;
+                                 SELECT ROW_COUNT()") || delete_status=$?
+          if [ "$delete_status" -ne 0 ]; then
+            echo "::error::the guard rejected a DELETE that matched no row (exit $delete_status)"
+            fail=1
+          fi
+          check "the DELETE that matched no row affected 0 rows" "0" "$delete_out"
+          check "the rows that do exist were left alone" "$ledger_before" \
+            "$(sql "SELECT CONCAT(COUNT(*), ' rows, ', IFNULL(SUM(amount), 0)) FROM ledger_entries")"
+          check "windows' balance is untouched by it" "$balance_before" "$(balance windows)"
 
           if [ "$fail" -ne 0 ]; then
             echo ""
