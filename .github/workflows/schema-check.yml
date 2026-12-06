@@ -13,7 +13,9 @@
 # accounts/settings tables, applies the migration twice, and asserts the column,
 # both indexes, that the re-run is a no-op (MariaDB reports 1060/1061 as warnings
 # and the client still exits 0), and that a soft-deleted row revives on the upsert
-# the sinks already use instead of the key being released.
+# the sinks already use instead of the key being released. It then applies the
+# file to a database that has neither table, where the file claims 1146 notes and
+# an exit of 0.
 #
 # A throwaway database per run, no credentials outside this job, and the server
 # is the same major version the stack targets.
@@ -344,7 +346,8 @@ jobs:
           echo "::error::MariaDB never accepted connections."
           exit 1
 
-      # Applies deploy/sql/soft-delete.sql twice and checks what it documents.
+      # Applies deploy/sql/soft-delete.sql twice against throwaway tables and once
+      # against a database that has neither, and checks what it documents.
       # The host/port/user/database defaults are the CI service's; they are
       # variables so the same block can be run by hand against another server.
       - name: Apply sql/soft-delete.sql twice and assert what it documents
@@ -357,15 +360,20 @@ jobs:
           db_name=${DB_NAME:-soft_delete}
 
           root_sql() { mariadb -h "$db_host" -P "$db_port" -u "$db_user" -N -B -e "$1"; }
-          sql() { mariadb -h "$db_host" -P "$db_port" -u "$db_user" -N -B "$db_name" -e "$1"; }
-          apply() { mariadb -h "$db_host" -P "$db_port" -u "$db_user" "$@" "$db_name" < sql/soft-delete.sql; }
+          sql_in() { mariadb -h "$db_host" -P "$db_port" -u "$db_user" -N -B "$1" -e "$2"; }
+          sql() { sql_in "$db_name" "$1"; }
+          # The database is the last argument, so one case can apply the file to a
+          # throwaway database that has neither table.
+          apply_to() { local target=$1; shift; mariadb -h "$db_host" -P "$db_port" -u "$db_user" "$@" "$target" < sql/soft-delete.sql; }
+          apply() { apply_to "$db_name" "$@"; }
           # The client's own notices are not the migration's output; keep them out of $out
           # without letting grep replace the client's exit status.
-          apply_capture() { # apply_capture <log> [args] -> exit status of mariadb
-            local log status
+          apply_capture() { # apply_capture <log> <database> [args] -> exit status of mariadb
+            local log db status
             log=$1
-            shift
-            if apply "$@" >"$log" 2>&1; then
+            db=$2
+            shift 2
+            if apply_to "$db" "$@" >"$log" 2>&1; then
               status=0
             else
               status=$?
@@ -379,7 +387,8 @@ jobs:
 
           first_log=$(mktemp)
           second_log=$(mktemp)
-          trap 'rm -f "$first_log" "$second_log"' EXIT
+          third_log=$(mktemp)
+          trap 'rm -f "$first_log" "$second_log" "$third_log"' EXIT
 
           fail=0
           check() { # check <label> <expected> <actual>
@@ -420,7 +429,7 @@ jobs:
           apply_tables
 
           echo "First apply: the column and index are added, with no warning"
-          if ! apply_capture "$first_log"; then
+          if ! apply_capture "$first_log" "$db_name"; then
             echo "::error::the first apply failed: ${out//$'\n'/ }"
             exit 1
           fi
@@ -472,7 +481,7 @@ jobs:
             "$(sql "SELECT COUNT(*) FROM settings WHERE deleted_at IS NOT NULL")"
 
           echo "Second apply: no-op, and MariaDB reports the repeats as warnings"
-          if ! apply_capture "$second_log" --show-warnings; then
+          if ! apply_capture "$second_log" "$db_name" --show-warnings; then
             echo "::error::the re-run failed: ${out//$'\n'/ }"
             exit 1
           fi
@@ -530,10 +539,32 @@ jobs:
           check "the settings upsert left exactly one row, revived" "1	1	15" \
             "$(sql "SELECT COUNT(*), deleted_at IS NULL, value FROM settings")"
 
+          echo "A node with neither table: a 1146 note per statement, no DDL, exit 0"
+          # The file's header claims this case too: running it where accounts/settings
+          # do not exist is safe, MariaDB reports 1146 and the client still exits 0.
+          missing_db="${db_name}_missing"
+          root_sql "DROP DATABASE IF EXISTS $missing_db"
+          root_sql "CREATE DATABASE $missing_db"
+          if ! apply_capture "$third_log" "$missing_db" --show-warnings; then
+            echo "::error::the migration failed on a database with neither table: ${out//$'\n'/ }"
+            fail=1
+          fi
+          if grep -q 'ERROR' <<< "$out"; then
+            echo "::error::it reported an error rather than a note: ${out//$'\n'/ }"
+            fail=1
+          fi
+          check "one 1146 note per table (both statements)" "2" \
+            "$(grep -c 'Code 1146' <<< "$out" || true)"
+          check "the notes name accounts and settings" "2" \
+            "$(grep -cE 'Code 1146.*(accounts|settings)' <<< "$out" || true)"
+          check "neither table was created" "" "$(sql_in "$missing_db" "SHOW TABLES")"
+          check "the database is still empty" "0" \
+            "$(sql_in "$missing_db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$missing_db'")"
+
           if [ "$fail" -ne 0 ]; then
             echo ""
             echo "sql/soft-delete.sql did not behave the way it documents."
             exit 1
           fi
           echo ""
-          echo "the column and its index were added once, the re-run was a no-op, and a soft-deleted row revived on upsert."
+          echo "the column and its index were added once, the re-run was a no-op, a soft-deleted row revived on upsert, and a database without either table was left alone."
