@@ -92,11 +92,11 @@ by the local trigger and has no sink.
 Both sinks use `topics.regex` rather than a fixed `topics` list, so the same registration
 works for either mode:
 
-- mutable: `^fiatgodx(?:\\.[^.]+)?\\.fiatgodx_scan\\.(?:accounts|settings)$`
-- ledger: `^fiatgodx(?:\\.[^.]+)?\\.fiatgodx_scan\\.ledger_entries$`
+- mutable: `^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.(?:accounts|settings)$`
+- ledger: `^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.ledger_entries$`
 
 Each sink then runs a `RegexRouter` with
-`^fiatgodx(?:\\.[^.]+)?\\.fiatgodx_scan\\.(.+)$` and replacement `$1`, so the JDBC sink writes
+`^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.(.+)$` and replacement `$1`, so the JDBC sink writes
 `accounts`, `settings` or `ledger_entries` into `fiatgodx_scan` without a database prefix.
 
 Run one source mode per Kafka cluster. If the generic and per-node sources both run, every row
