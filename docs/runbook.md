@@ -91,7 +91,9 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   without creating anything, and to one that has only `accounts`, where exactly one `1146` — for
   `settings` — must be reported and `accounts` must still receive its column. Each note count is
   then fed to the same assertion with the other run's expectation, so the count is known to fail
-  the job, not merely to pass it.
+  the job, not merely to pass it. `SHOW CREATE TABLE` is read through a helper that refuses to
+  answer for a table it cannot read, so a table whose definition goes missing fails the re-run
+  comparison instead of comparing two empty strings.
 
 - Database `fiatgodx_scan`, user `'scan'@'%'`.
 - Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
