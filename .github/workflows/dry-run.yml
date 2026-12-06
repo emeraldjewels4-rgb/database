@@ -12,16 +12,24 @@ name: Deposit dry-run
 on:
   push:
     branches: [main]
-  # Manual trigger to check an arbitrary ref or re-run a commit; push to main is
-  # the automatic path.
+  # The deposit outlives any one branch, so a change to deploy/dry-run.sh, to
+  # deploy/ or to docs/DATABASE-OPTIONS.md is checked while the pull request is
+  # open, not only on the push after it is merged. pull_request checks the merge
+  # ref, the tree a merge would produce, the way the other read-only checks do.
+  pull_request:
+    branches: [main]
+  # Manual trigger to check an arbitrary ref or re-run a commit; the push and
+  # pull_request triggers above are the automatic paths.
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# One group per ref, so a pull request's run does not queue behind (or cancel)
+# the run for main, and a new push to the same branch supersedes its own.
 concurrency:
-  group: deposit-dry-run
-  cancel-in-progress: false
+  group: deposit-dry-run-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   dry-run:
