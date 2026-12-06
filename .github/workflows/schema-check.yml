@@ -395,6 +395,16 @@ jobs:
           # SHOW CREATE TABLE carries the table's next AUTO_INCREMENT value, which moves when
           # rows are inserted; that is data, not the definition this compares.
           #
+          # A successful query always returns one row: the names that exist among the given
+          # ones, or "none". An empty result is then a failed query, not a pass -- which an
+          # expectation of "" could not tell apart from a query that never ran.
+          tables_among() { # tables_among <database> <comma-separated table names>
+            sql_in "$1" "SELECT IFNULL(GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME), 'none')
+                           FROM information_schema.TABLES
+                          WHERE TABLE_SCHEMA = '$1'
+                            AND FIND_IN_SET(TABLE_NAME, '$2')"
+          }
+
           # A table that exists has a definition, so reading nothing back -- the table is gone,
           # the query failed -- is an error, not an empty definition. Say so on stderr and
           # return non-zero instead of returning "": the baseline capture below then aborts the
@@ -619,7 +629,8 @@ jobs:
           check "one 1146 note per table (both statements)" "2" "$missing_notes"
           check "the notes name accounts and settings" "2" \
             "$(grep -cE 'Code 1146.*(accounts|settings)' <<< "$out" || true)"
-          check "neither table was created" "" "$(sql_in "$missing_db" "SHOW TABLES")"
+          check "neither table was created" "none" \
+            "$(tables_among "$missing_db" 'accounts,settings')"
           check "the database is still empty" "0" \
             "$(sql_in "$missing_db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$missing_db'")"
 
@@ -662,9 +673,8 @@ jobs:
             "$(sql_in "$half_db" "SELECT COLUMN_TYPE FROM information_schema.COLUMNS
                  WHERE TABLE_SCHEMA = '$half_db' AND TABLE_NAME = 'accounts'
                    AND COLUMN_NAME = 'deleted_at'")"
-          check "settings was not created by its missing statement" "" \
-            "$(sql_in "$half_db" "SELECT TABLE_NAME FROM information_schema.TABLES
-                 WHERE TABLE_SCHEMA = '$half_db' AND TABLE_NAME = 'settings'")"
+          check "settings was not created by its missing statement" "none" \
+            "$(tables_among "$half_db" 'settings')"
 
           # The count assertion on its own: the two runs above produced different
           # counts, and each must be rejected when the other is expected.
