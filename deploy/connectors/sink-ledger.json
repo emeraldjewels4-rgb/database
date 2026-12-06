@@ -6,15 +6,12 @@
     "connection.user": "scan",
     "connection.password": "PASSWORD",
     "insert.mode": "insert",
-    "topics": "fiatgodx.ledger_entries",
-    "transforms": "unwrap,route,stripPrefix",
+    "topics": "fiatgodx.fiatgodx_scan.ledger_entries",
+    "transforms": "unwrap,route",
     "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
     "transforms.unwrap.delete.handling.mode": "drop",
     "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-    "transforms.route.regex": "(fiatgodx\\.)?(.+)",
-    "transforms.route.replacement": "$2",
-    "transforms.stripPrefix.type": "org.apache.kafka.connect.transforms.RegexRouter",
-    "transforms.stripPrefix.regex": "fiatgodx\\.",
-    "transforms.stripPrefix.replacement": ""
+    "transforms.route.regex": "^fiatgodx\\.fiatgodx_scan\\.(.+)$",
+    "transforms.route.replacement": "$1"
   }
 }
