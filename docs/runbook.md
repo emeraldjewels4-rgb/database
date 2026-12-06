@@ -115,7 +115,9 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
   rationale and the two limits it cannot close — a delete applied by row-based replication on a
   replica, and `TRUNCATE`/`DROP` — are stated once, beside the trigger in `sql/schema.sql`, and
   not repeated here. The `Schema Check (MariaDB)` workflow applies the schema to a throwaway
-  MariaDB and asserts the refusal and the balance behaviour.
+  MariaDB and asserts the refusal and the balance behaviour, after checking that exactly these
+  two triggers exist (`balance_after_insert` `AFTER INSERT`, `ledger_entries_no_delete`
+  `BEFORE DELETE`).
 - Cross-node id collisions are **not** solved here: `sql/schema.sql` uses plain
   `AUTO_INCREMENT`, and no `auto_increment_offset`/`increment` is set anywhere. Two nodes can
   mint the same `id`.
