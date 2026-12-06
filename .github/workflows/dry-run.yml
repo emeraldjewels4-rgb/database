@@ -1,0 +1,40 @@
+# deploy/dry-run.sh replays deploy/DEPOSIT.md against this checkout: step 1's
+# secrets handling against the real preflight and loader, step 2's SQL page
+# (the named credential placeholder and the command set), steps 5, 9, 10 and
+# 15, and the gate's decision table. Its step-1 checks include the X10_* names:
+# a substitution class of A-Z_ left them empty, which made the deposit read as
+# BLOCKED instead of deployable. Nothing ran the script in CI, so a change to
+# the script or to anything it reads could break the deposit with only a manual
+# run to catch it. This is that run.
+
+name: Deposit dry-run
+
+on:
+  push:
+    branches: [main]
+  # Manual trigger to check an arbitrary ref or re-run a commit; push to main is
+  # the automatic path.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deposit-dry-run
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      # actions/checkout v5.1.0, the commit the other workflows pin.
+      - name: Checkout this repo (database)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
+      # The harness copies the tree to a temporary directory and writes only
+      # there, so this checkout is not modified. Exit 1 is a failed check and
+      # exit 2 is a harness that could not run; both fail the step, and the
+      # script's own PASS/FAIL lines name which assertion it was.
+      - name: Replay DEPOSIT.md's steps against this checkout
+        run: deploy/dry-run.sh
