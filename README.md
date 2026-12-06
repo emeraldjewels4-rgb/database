@@ -11,9 +11,9 @@ no runtime state and no database dumps are stored here.
 
 | Item | State |
 | --- | --- |
-| Repository created | done (private) |
-| Script and config deposit | partly landed: the working-project files are on `main` at their own paths (`deploy/connectors/*.json` without node suffixes, `deploy/cron.d/`, `deploy/logrotate.d/`, `docs/DATABASE-OPTIONS.md`); `deploy/DEPOSIT.md` describes the intended layout and the two do not agree yet |
-| Install / upgrade paths | skeleton published (`deploy/bootstrap-deploy.sh`, `deploy/deploy`, `deploy/Makefile`); steps and checks report NOT RUN until the deposit matches the layout below |
+| Repository created | done (public) |
+| Script and config deposit | landed: every path this layout names is on `main`, with one unsuffixed connector triple (`source-mariadb.json`, `sink-mutable.json`, `sink-ledger.json`) and no `*-<node>.json` file; `kafka-connect/` is at the repository root and nothing wires it in. `deploy/DEPOSIT.md` records the provenance of each file, the per-node naming scheme that has not been deposited, and what is recomputed here rather than copied |
+| Install / upgrade paths | skeleton published (`deploy/bootstrap-deploy.sh`, `deploy/deploy`, `deploy/Makefile`); the deposit is present, but the steps are placeholders, so they report `4 NOT RUN` rather than provisioning a node |
 | Deployment to the nodes | not run |
 
 ## Intended layout
@@ -22,8 +22,11 @@ no runtime state and no database dumps are stored here.
 /deploy
   bootstrap-deploy.sh          one-shot installer for a fresh node
   Makefile                     make install | upgrade | verify | recon | gate
-  deploy                       same four targets as make, exits with the real code
-  DEPOSIT.md                   ordered checklist for the working-project deposit
+  deploy                       same targets as make, exits with the real code
+  DEPOSIT.md                   ordered checklist for the working-project deposit, and the
+                               record of which files were copied and which written here
+  dry-run.sh                   replays DEPOSIT's machine-checkable steps in a throwaway copy
+  test-gate-cases.sh           pins the gate's decision table (run by dry-run.sh)
   connect-distributed.properties
   connectors/
     source-mariadb.json        Debezium source (one set for the project)
@@ -44,12 +47,20 @@ no runtime state and no database dumps are stored here.
   recon_check.py               read-only drift report for recon (DEPOSIT step 7)
   recon-wrapper.sh             validates config, passes the checker's code through
   x10_push.php                 batched push from x10, prepared statements, no id column
+  gate.py                      pre-deploy gate: selftests then coins, worst severity wins
+  coins_check.py               coins freshness check (attestation or legacy age), no network
+  sql_reader_check.py          fails a reader that leaves out the deleted_at IS NULL filter
+  test_coins_check.py, test_apply_consumer.py, test_sql_reader_check.py
+                               pytest suites for the three checks above
 /kafka-connect
   OriginNodePredicate.java     fails closed on null/unknown origin_node
   pom.xml
 /docs
   runbook.md                   one-page operator checklist
   DATABASE-OPTIONS.md          create/user/grant/ingest/refresh/verify commands
+  soft-delete-recon.md         why the recon comparison filters deleted_at per node
+/.github/workflows            schema, readers, connector configs, byte identity,
+                              the deposit dry run, and the mirror to fiatlord
 ```
 
 **Mirror.** `emeraldjewels4-rgb/fiatlord` carries this repository under `database/`,
