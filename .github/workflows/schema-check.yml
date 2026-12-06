@@ -346,8 +346,9 @@ jobs:
           echo "::error::MariaDB never accepted connections."
           exit 1
 
-      # Applies deploy/sql/soft-delete.sql twice against throwaway tables and once
-      # against a database that has neither, and checks what it documents.
+      # Applies deploy/sql/soft-delete.sql twice against throwaway tables, once
+      # against a database that has neither of the two, and once against one that
+      # has only accounts, and checks what it documents.
       # The host/port/user/database defaults are the CI service's; they are
       # variables so the same block can be run by hand against another server.
       - name: Apply sql/soft-delete.sql twice and assert what it documents
@@ -388,7 +389,8 @@ jobs:
           first_log=$(mktemp)
           second_log=$(mktemp)
           third_log=$(mktemp)
-          trap 'rm -f "$first_log" "$second_log" "$third_log"' EXIT
+          fourth_log=$(mktemp)
+          trap 'rm -f "$first_log" "$second_log" "$third_log" "$fourth_log"' EXIT
 
           fail=0
           check() { # check <label> <expected> <actual>
@@ -398,6 +400,22 @@ jobs:
               echo "::error::$1: expected $2, got ${3:-<empty>}"
               fail=1
             fi
+          }
+          # check, given a wrong value, has to report a failure: the 1146 count is
+          # proved able to fire by feeding it a count it must reject. Run in a
+          # subshell, so this instance cannot mark the step failed by itself.
+          expect_check_fails() { # expect_check_fails <label> <expected> <actual>
+            # 0: check reported a failure (the subshell's condition held);
+            # 1: it did not, which is the defect this probes for.
+            local rc=0
+            ( fail=0
+              check "$1" "$2" "$3" >/dev/null
+              [ "$fail" -eq 1 ] ) || rc=$?
+            case "$rc" in
+              0) echo "  PASS  $1: rejected" ;;
+              1) echo "::error::$1: the wrong value was accepted, so that assertion cannot fail on its own"; fail=1 ;;
+              *) echo "::error::$1: the probe exited $rc"; fail=1 ;;
+            esac
           }
 
           echo "Throwaway tables (accounts/settings are not defined in sql/schema.sql)"
@@ -553,13 +571,67 @@ jobs:
             echo "::error::it reported an error rather than a note: ${out//$'\n'/ }"
             fail=1
           fi
-          check "one 1146 note per table (both statements)" "2" \
-            "$(grep -c 'Code 1146' <<< "$out" || true)"
+          missing_notes=$(grep -c 'Code 1146' <<< "$out" || true)
+          check "one 1146 note per table (both statements)" "2" "$missing_notes"
           check "the notes name accounts and settings" "2" \
             "$(grep -cE 'Code 1146.*(accounts|settings)' <<< "$out" || true)"
           check "neither table was created" "" "$(sql_in "$missing_db" "SHOW TABLES")"
           check "the database is still empty" "0" \
             "$(sql_in "$missing_db" "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$missing_db'")"
+
+          echo "A node with only accounts: one 1146 note, for settings, exit 0"
+          # Isolates the count: with accounts present the first statement applies and
+          # only the settings one reports 1146, so the number of notes follows what
+          # exists on the node rather than what the client prints. A node can be in
+          # this state -- the two tables are added on different schedules -- and the
+          # file's header claims it is safe there too.
+          half_db="${db_name}_one_table"
+          root_sql "DROP DATABASE IF EXISTS $half_db"
+          root_sql "CREATE DATABASE $half_db"
+          # The same shape as the throwaway accounts above, so the first statement has
+          # something to alter and only the second can report a missing table.
+          mariadb -h "$db_host" -P "$db_port" -u "$db_user" "$half_db" <<'SQL'
+          CREATE TABLE accounts (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            email VARCHAR(255) NOT NULL,
+            display_name VARCHAR(64) NULL,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_email (email)
+          ) ENGINE=InnoDB;
+          SQL
+          if ! apply_capture "$fourth_log" "$half_db" --show-warnings; then
+            echo "::error::the migration failed on a database with only accounts: ${out//$'\n'/ }"
+            fail=1
+          fi
+          if grep -q 'ERROR' <<< "$out"; then
+            echo "::error::it reported an error rather than a note: ${out//$'\n'/ }"
+            fail=1
+          fi
+          half_notes=$(grep -c 'Code 1146' <<< "$out" || true)
+          check "exactly one 1146 note (settings alone is missing)" "1" "$half_notes"
+          check "the note names settings" "1" \
+            "$(grep -cE 'Code 1146.*settings' <<< "$out" || true)"
+          check "no note names accounts, which exists" "0" \
+            "$(grep -cE 'Code 1146.*accounts' <<< "$out" || true)"
+          check "accounts received the column its statement adds" "datetime" \
+            "$(sql_in "$half_db" "SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = '$half_db' AND TABLE_NAME = 'accounts'
+                   AND COLUMN_NAME = 'deleted_at'")"
+          check "settings was not created by its missing statement" "" \
+            "$(sql_in "$half_db" "SELECT TABLE_NAME FROM information_schema.TABLES
+                 WHERE TABLE_SCHEMA = '$half_db' AND TABLE_NAME = 'settings'")"
+
+          # The count assertion on its own: the two runs above produced different
+          # counts, and each must be rejected when the other is expected.
+          if [ "$missing_notes" -eq "$half_notes" ]; then
+            echo "::error::the 1146 count did not change with the tables that exist ($missing_notes both ways), so it cannot discriminate"
+            fail=1
+          else
+            echo "  PASS  the 1146 count follows the tables that exist: $missing_notes empty, $half_notes with accounts"
+          fi
+          expect_check_fails "the 1146 count of the empty database, had the one-table count been expected" "$half_notes" "$missing_notes"
+          expect_check_fails "the 1146 count with accounts present, had the empty count been expected" "$missing_notes" "$half_notes"
 
           if [ "$fail" -ne 0 ]; then
             echo ""
@@ -567,4 +639,4 @@ jobs:
             exit 1
           fi
           echo ""
-          echo "the column and its index were added once, the re-run was a no-op, a soft-deleted row revived on upsert, and a database without either table was left alone."
+          echo "the column and its index were added once, the re-run was a no-op, a soft-deleted row revived on upsert, a database without either table was left alone, and one with only accounts reported settings alone."
