@@ -1,8 +1,16 @@
 name: Mirror database/ into fiatlord
 
 # Keeps emeraldjewels4-rgb/fiatlord's database/ directory equal to this
-# repository's root tree, minus .github/. Nothing else in fiatlord is touched,
-# and the commit goes straight to its main.
+# repository's root tree, minus .github/. Nothing outside that directory is
+# touched, and the commit goes straight to fiatlord's main.
+#
+# database/ is replaced wholesale, so a file fiatlord keeps there and this
+# repository does not have is deleted. That is why deploy/test_live_sse.py is
+# carried here: fiatlord's .github/workflows/dashboard.yml runs it as
+# database.deploy.test_live_sse, and the step below refuses to run if it is
+# missing. The .github exclusion is a git pathspec and is asserted after the
+# extraction -- `tar --exclude='./.github'` matched nothing, because git
+# archive names its members without a leading ./.
 #
 # The workflow's own GITHUB_TOKEN can only push to this repository, so it needs
 # a token that reaches fiatlord: store a fine-grained PAT with Contents: read
@@ -62,7 +70,20 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           rm -rf database
           mkdir database
-          git -C ../src archive --format=tar HEAD | tar -x -C database --exclude='./.github'
+          # Excluding the pathspec, not a tar pattern: `tar --exclude='./.github'`
+          # never matched, since git archive emits `.github/...` with no `./`.
+          git -C ../src archive --format=tar HEAD -- . ':(exclude).github' | tar -x -C database
+          if [ -e database/.github ]; then
+            echo "::error::.github was copied into database/; the exclusion did not apply"
+            find database/.github -type f
+            exit 1
+          fi
+          # fiatlord's dashboard.yml imports this file from the mirrored copy; if the
+          # extraction loses it, that job breaks on the next fiatlord run.
+          if [ ! -f database/deploy/test_live_sse.py ]; then
+            echo "::error::database/deploy/test_live_sse.py is missing; fiatlord's dashboard.yml imports it as database.deploy.test_live_sse"
+            exit 1
+          fi
           git add -A database
           if git diff --cached --quiet; then
             echo "database/ is already current; nothing to commit."

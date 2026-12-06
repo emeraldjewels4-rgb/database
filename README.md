@@ -67,9 +67,14 @@ no runtime state and no database dumps are stored here.
 
 **Mirror.** `emeraldjewels4-rgb/fiatlord` carries this repository under `database/`,
 refreshed on every push to `main` by `.github/workflows/mirror-fiatlord.yml`. That job
-pushes with the `FIATLORD_TOKEN` secret (a fine-grained token with `Contents: read and
-write` on fiatlord) and skips with a warning until the secret exists; fiatlord's copy
-does not include this repository's `.github/`.
+replaces the whole directory, so anything fiatlord keeps there and this repository does
+not have is deleted; `deploy/test_live_sse.py` is carried here for the one thing
+fiatlord still runs out of the copy (`dashboard.yml` imports it as
+`database.deploy.test_live_sse`), and the job refuses to run if the extraction loses
+it. `.github/` is excluded, by a git pathspec and an assertion after extraction rather
+than the `tar` pattern that matched nothing. The job pushes with the `FIATLORD_TOKEN`
+secret (a fine-grained token with `Contents: read and write` on fiatlord) and skips
+with a warning until the secret exists.
 
 ### Key Design Elements
 - **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
