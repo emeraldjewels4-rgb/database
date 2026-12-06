@@ -3,8 +3,9 @@
 #
 # The balance moves only when a ledger row is inserted: a ledger row records money
 # moved, so there is no balance_after_delete and `ledger_entries_no_delete`
-# rejects a DELETE outright. The check therefore asserts, for an origin that
-# already has a cached_balance row and for one that has none:
+# rejects a DELETE outright. The check first asserts that both triggers exist with
+# the timing and event the DDL gives them, then, for an origin that already has a
+# cached_balance row and for one that has none:
 #   - the insert creates/moves the balance (an origin with no row included),
 #   - a DELETE is rejected and leaves both the row and the balance in place,
 #   - a reversal row (amount = -original) brings the balance back to zero.
@@ -166,10 +167,19 @@ jobs:
             exit 1
           fi
 
+          # The trigger set is what the assertions below rest on, so assert it here:
+          # name, timing and event, exactly the two sql/schema.sql creates. A
+          # missing guard would otherwise surface only as a DELETE that was allowed,
+          # and a missing balance trigger as a balance that did not move.
           triggers=$(mariadb -h 127.0.0.1 -P 3306 -u root -N -B \
-            -e "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS
-                WHERE TRIGGER_SCHEMA='fiatgodx_scan'" | sort | tr '\n' ' ')
+            -e "SELECT CONCAT(TRIGGER_NAME, ':', ACTION_TIMING, ':', EVENT_MANIPULATION)
+                  FROM information_schema.TRIGGERS
+                 WHERE TRIGGER_SCHEMA='fiatgodx_scan'" | sort | tr '\n' ' ')
           echo "triggers: $triggers"
+          if [ "$triggers" != "balance_after_insert:AFTER:INSERT ledger_entries_no_delete:BEFORE:DELETE " ]; then
+            echo "::error::sql/schema.sql did not create the two triggers it documents: ${triggers:-<none>}"
+            exit 1
+          fi
 
       - name: inserts move the balance, deletes are refused, reversals zero it
         env:
