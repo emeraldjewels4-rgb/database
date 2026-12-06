@@ -33,7 +33,11 @@ jobs:
               exit 0
             fi
           done
-          cat .deposit-chunks/part0.b64 .deposit-chunks/part1.b64 .deposit-chunks/part2.b64 .deposit-chunks/part3.b64 .deposit-chunks/part4.b64 \
+          if [ ! -f .deposit-chunks/part2.tail ]; then
+            echo 'missing .deposit-chunks/part2.tail'
+            exit 0
+          fi
+          cat .deposit-chunks/part0.b64 .deposit-chunks/part1.b64 .deposit-chunks/part2.b64 .deposit-chunks/part2.tail .deposit-chunks/part3.b64 .deposit-chunks/part4.b64 \
             | tr -d '\n' \
             | base64 -d > deploy/DEPOSIT.md
           git config user.name 'github-actions[bot]'
