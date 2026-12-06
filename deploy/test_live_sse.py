@@ -70,10 +70,20 @@ def _locate_live_php() -> tuple[Path, Path] | None:
     return None
 
 
+def _owning_tree() -> Path:
+    """The tree whose build/web/live.php this file belongs to.
+
+    Two levels up from the file, or one more when that lands in a `database/`
+    checkout -- fiatlord keeps this file at `database/deploy/`, so its root is
+    the directory above `database/`. Used for the skip message when the search
+    found nothing; live.php is fiatlord's artifact, not part of the deposit.
+    """
+    root = Path(__file__).resolve().parents[1]
+    return root.parent if root.name == "database" else root
+
+
 _LOCATED = _locate_live_php()
-# Live.php is fiatlord's artifact, so without it the tree root has no meaning;
-# parents[1] is this repository, which is what the skip path reports.
-ROOT = _LOCATED[0] if _LOCATED else Path(__file__).resolve().parents[1]
+ROOT = _LOCATED[0] if _LOCATED else _owning_tree()
 LIVE_PHP = _LOCATED[1] if _LOCATED else ROOT / "build" / "web" / "live.php"
 LIVE_PHP_FOUND = _LOCATED is not None
 # PHP's development server forks this many workers. live.php's eight slots are
