@@ -27,6 +27,8 @@ no runtime state and no database dumps are stored here.
                                record of which files were copied and which written here
   dry-run.sh                   replays DEPOSIT's machine-checkable steps in a throwaway copy
   test-gate-cases.sh           pins the gate's decision table (run by dry-run.sh)
+  test_live_sse.py             fiatlord's live.php SSE harness, carried here so the mirror
+                               cannot delete it; skips without PHP and build/web/live.php
   connect-distributed.properties
   connectors/
     source-mariadb.json        Debezium source (one set for the project)
