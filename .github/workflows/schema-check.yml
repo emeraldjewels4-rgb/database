@@ -9,6 +9,12 @@
 #   - a DELETE is rejected and leaves both the row and the balance in place,
 #   - a reversal row (amount = -original) brings the balance back to zero.
 #
+# The second job covers sql/soft-delete.sql the same way: it builds throwaway
+# accounts/settings tables, applies the migration twice, and asserts the column,
+# both indexes, that the re-run is a no-op (MariaDB reports 1060/1061 as warnings
+# and the client still exits 0), and that a soft-deleted row revives on the upsert
+# the sinks already use instead of the key being released.
+#
 # A throwaway database per run, no credentials outside this job, and the server
 # is the same major version the stack targets.
 #
@@ -245,3 +251,289 @@ jobs:
           fi
           echo ""
           echo "inserts moved the balance, deletes were refused, reversals zeroed it — in both cases."
+
+  # sql/soft-delete.sql adds one column and one index to accounts and settings.
+  # Neither table is defined in sql/schema.sql, so this builds throwaway ones
+  # shaped like the two cases the migration has to survive: a business key beside
+  # a surrogate primary key (accounts), and the business key as the primary key
+  # (settings). Nothing here claims the real tables' column lists or key sets --
+  # the migration only touches deleted_at and adds one index per table.
+  soft-delete:
+    runs-on: ubuntu-26.04
+
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    env:
+      MYSQL_PWD: root
+
+    steps:
+      # Steps belong to their job, so the dispatch handling is repeated here
+      # rather than shared with cached-balance: a pr dispatch has to check that
+      # PR's head commit in this job too, not the selected ref.
+      - name: Validate dispatch inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REF_INPUT: ${{ github.event.inputs.ref }}
+          PR_INPUT: ${{ github.event.inputs.pr }}
+        run: |
+          set -euo pipefail
+          if [ -n "$REF_INPUT" ] && [ -n "$PR_INPUT" ]; then
+            echo "::error::Set either ref or pr, not both."
+            exit 1
+          fi
+
+      - name: Resolve the PR head SHA
+        id: pr
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.inputs.pr }}
+        run: |
+          set -euo pipefail
+          case "$PR_NUMBER" in
+            ''|*[!0-9]*)
+              echo "::error::pr must be a PR number."
+              exit 1
+              ;;
+          esac
+
+          if ! pr=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER" 2>&1); then
+            echo "::error::PR #$PR_NUMBER could not be read: $pr"
+            exit 1
+          fi
+          head_sha=$(jq -r '.head.sha' <<< "$pr")
+          if [ -z "$head_sha" ] || [ "$head_sha" = "null" ]; then
+            echo "::error::PR #$PR_NUMBER has no head commit."
+            exit 1
+          fi
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout this repo (database)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ steps.pr.outputs.head_sha || github.event.inputs.ref || github.ref }}
+
+      - name: Install the MariaDB client
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mariadb-client
+
+      - name: Wait for MariaDB
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            if mariadb-admin -h 127.0.0.1 -P 3306 -u root ping >/dev/null 2>&1; then
+              echo "MariaDB is accepting connections (attempt $i)."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::MariaDB never accepted connections."
+          exit 1
+
+      # Applies deploy/sql/soft-delete.sql twice and checks what it documents.
+      # The host/port/user/database defaults are the CI service's; they are
+      # variables so the same block can be run by hand against another server.
+      - name: Apply sql/soft-delete.sql twice and assert what it documents
+        run: |
+          set -euo pipefail
+
+          db_host=${DB_HOST:-127.0.0.1}
+          db_port=${DB_PORT:-3306}
+          db_user=${DB_USER:-root}
+          db_name=${DB_NAME:-soft_delete}
+
+          root_sql() { mariadb -h "$db_host" -P "$db_port" -u "$db_user" -N -B -e "$1"; }
+          sql() { mariadb -h "$db_host" -P "$db_port" -u "$db_user" -N -B "$db_name" -e "$1"; }
+          apply() { mariadb -h "$db_host" -P "$db_port" -u "$db_user" "$@" "$db_name" < sql/soft-delete.sql; }
+          # The client's own notices are not the migration's output; keep them out of $out
+          # without letting grep replace the client's exit status.
+          apply_capture() { # apply_capture <log> [args] -> exit status of mariadb
+            local log status
+            log=$1
+            shift
+            if apply "$@" >"$log" 2>&1; then
+              status=0
+            else
+              status=$?
+            fi
+            out=$(grep -v '^WARNING: option --ssl-verify-server-cert' "$log" || true)
+            return "$status"
+          }
+          # SHOW CREATE TABLE carries the table's next AUTO_INCREMENT value, which moves when
+          # rows are inserted; that is data, not the definition this compares.
+          ddl() { sql "SHOW CREATE TABLE $1" | cut -f2 | sed -E "s/ AUTO_INCREMENT=[0-9]+//"; }
+
+          first_log=$(mktemp)
+          second_log=$(mktemp)
+          trap 'rm -f "$first_log" "$second_log"' EXIT
+
+          fail=0
+          check() { # check <label> <expected> <actual>
+            if [ "$2" = "$3" ]; then
+              echo "  PASS  $1: $3"
+            else
+              echo "::error::$1: expected $2, got ${3:-<empty>}"
+              fail=1
+            fi
+          }
+
+          echo "Throwaway tables (accounts/settings are not defined in sql/schema.sql)"
+          root_sql "DROP DATABASE IF EXISTS $db_name"
+          root_sql "CREATE DATABASE $db_name"
+
+          # Shaped like the two tables the migration names: accounts carries a business key
+          # (uq_email) beside a surrogate primary key, settings carries the business key as
+          # its primary key. Neither column list nor key set of the real tables is claimed
+          # here -- the migration only touches deleted_at and adds one index per table.
+          apply_tables() {
+            mariadb -h "$db_host" -P "$db_port" -u "$db_user" "$db_name" <<'SQL'
+          CREATE TABLE accounts (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            email VARCHAR(255) NOT NULL,
+            display_name VARCHAR(64) NULL,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_email (email)
+          ) ENGINE=InnoDB;
+
+          CREATE TABLE settings (
+            name VARCHAR(64) NOT NULL,
+            value VARCHAR(255) NULL,
+            PRIMARY KEY (name)
+          ) ENGINE=InnoDB;
+          SQL
+          }
+          apply_tables
+
+          echo "First apply: the column and index are added, with no warning"
+          if ! apply_capture "$first_log"; then
+            echo "::error::the first apply failed: ${out//$'\n'/ }"
+            exit 1
+          fi
+          if [ -n "${out//[[:space:]]/}" ]; then
+            echo "::error::the first apply reported something: ${out//$'\n'/ }"
+            fail=1
+          else
+            echo "  PASS  first apply exited 0 with no output"
+          fi
+
+          # Taken after the first apply: the re-run must not change what that produced.
+          accounts_ddl_before=$(ddl accounts)
+          settings_ddl_before=$(ddl settings)
+
+          column_row() { # column_row <table> — type, nullability, default
+            sql "SELECT COLUMN_TYPE, IS_NULLABLE,
+                          IF(COLUMN_DEFAULT IS NULL OR COLUMN_DEFAULT = 'NULL', '<null>', COLUMN_DEFAULT)
+                   FROM information_schema.COLUMNS
+                  WHERE TABLE_SCHEMA = '$db_name' AND TABLE_NAME = '$1'
+                    AND COLUMN_NAME = 'deleted_at'"
+          }
+          index_rows() { # index_rows <table> <index> — uniqueness, column, position
+            sql "SELECT NON_UNIQUE, COLUMN_NAME, SEQ_IN_INDEX
+                   FROM information_schema.STATISTICS
+                  WHERE TABLE_SCHEMA = '$db_name' AND TABLE_NAME = '$1'
+                    AND INDEX_NAME = '$2'"
+          }
+
+          check "accounts.deleted_at is DATETIME NULL DEFAULT NULL" \
+            "datetime	YES	<null>" "$(column_row accounts)"
+          check "settings.deleted_at is DATETIME NULL DEFAULT NULL" \
+            "datetime	YES	<null>" "$(column_row settings)"
+          check "idx_accounts_deleted_at is a plain index on deleted_at" \
+            "1	deleted_at	1" "$(index_rows accounts idx_accounts_deleted_at)"
+          check "idx_settings_deleted_at is a plain index on deleted_at" \
+            "1	deleted_at	1" "$(index_rows settings idx_settings_deleted_at)"
+
+          echo "Rows written between the two applies, so a re-run must leave them alone"
+          sql "INSERT INTO accounts (email, display_name) VALUES ('live@example.com', 'Live')"
+          sql "INSERT INTO accounts (email, display_name) VALUES ('gone@example.com', 'Gone')"
+          sql "UPDATE accounts SET deleted_at = NOW() WHERE email = 'gone@example.com'"
+          sql "INSERT INTO settings (name, value) VALUES ('payout_day', '1')"
+          sql "UPDATE settings SET deleted_at = NOW() WHERE name = 'payout_day'"
+
+          gone_id=$(sql "SELECT id FROM accounts WHERE email = 'gone@example.com'")
+          check "one live and one hidden accounts row" "1	1" \
+            "$(sql "SELECT SUM(deleted_at IS NULL), SUM(deleted_at IS NOT NULL) FROM accounts")"
+          check "settings holds one hidden row" "1" \
+            "$(sql "SELECT COUNT(*) FROM settings WHERE deleted_at IS NOT NULL")"
+
+          echo "Second apply: no-op, and MariaDB reports the repeats as warnings"
+          if ! apply_capture "$second_log" --show-warnings; then
+            echo "::error::the re-run failed: ${out//$'\n'/ }"
+            exit 1
+          fi
+          if grep -q 'ERROR' <<< "$out"; then
+            echo "::error::the re-run reported an error: ${out//$'\n'/ }"
+            fail=1
+          fi
+          check "duplicate column warnings (1060), one per table" "2" \
+            "$(grep -c 'Code 1060' <<< "$out" || true)"
+          check "duplicate key warnings (1061), one per table" "2" \
+            "$(grep -c 'Code 1061' <<< "$out" || true)"
+
+          check "accounts' definition is unchanged by the re-run" \
+            "<same>" "$([ "$(ddl accounts)" = "$accounts_ddl_before" ] && echo '<same>' || echo '<changed>')"
+          check "settings' definition is unchanged by the re-run" \
+            "<same>" "$([ "$(ddl settings)" = "$settings_ddl_before" ] && echo '<same>' || echo '<changed>')"
+          check "the hidden rows are still hidden after the re-run" "1	1" \
+            "$(sql "SELECT (SELECT COUNT(*) FROM accounts WHERE deleted_at IS NULL),
+                           (SELECT COUNT(*) FROM accounts WHERE deleted_at IS NOT NULL)")"
+
+          expect_duplicate() { # expect_duplicate <label> <key> <sql>
+            local out
+            if out=$(sql "$3" 2>&1); then
+              echo "::error::$1: the INSERT succeeded, but the soft-deleted row must still hold the key"
+              fail=1
+            elif ! grep -qF 'ERROR 1062' <<< "$out"; then
+              echo "::error::$1: failed, but not with 1062: ${out//$'\n'/ }"
+              fail=1
+            elif ! grep -qF "'$2'" <<< "$out"; then
+              echo "::error::$1: 1062 on a different key: ${out//$'\n'/ }"
+              fail=1
+            else
+              echo "  PASS  $1: rejected with 1062 on key '$2'"
+            fi
+          }
+
+          echo "Revive by upsert: the key was never released"
+          expect_duplicate "a plain INSERT of a soft-deleted email" uq_email \
+            "INSERT INTO accounts (email, display_name) VALUES ('gone@example.com', 'New')"
+          sql "INSERT INTO accounts (email, display_name) VALUES ('gone@example.com', 'Back')
+                 ON DUPLICATE KEY UPDATE display_name = VALUES(display_name), deleted_at = NULL"
+          check "the upsert revived the row instead of adding one" "2" \
+            "$(sql "SELECT COUNT(*) FROM accounts")"
+          check "it kept the row's id" "$gone_id" \
+            "$(sql "SELECT id FROM accounts WHERE email = 'gone@example.com'")"
+          check "deleted_at is NULL and the value column was updated" "1	Back" \
+            "$(sql "SELECT deleted_at IS NULL, display_name FROM accounts WHERE email = 'gone@example.com'")"
+          check "both rows are live again" "2	0" \
+            "$(sql "SELECT SUM(deleted_at IS NULL), SUM(deleted_at IS NOT NULL) FROM accounts")"
+
+          expect_duplicate "a plain INSERT of a soft-deleted settings name" PRIMARY \
+            "INSERT INTO settings (name, value) VALUES ('payout_day', '2')"
+          sql "INSERT INTO settings (name, value) VALUES ('payout_day', '15')
+                 ON DUPLICATE KEY UPDATE value = VALUES(value), deleted_at = NULL"
+          check "the settings upsert left exactly one row, revived" "1	1	15" \
+            "$(sql "SELECT COUNT(*), deleted_at IS NULL, value FROM settings")"
+
+          if [ "$fail" -ne 0 ]; then
+            echo ""
+            echo "sql/soft-delete.sql did not behave the way it documents."
+            exit 1
+          fi
+          echo ""
+          echo "the column and its index were added once, the re-run was a no-op, and a soft-deleted row revived on upsert."

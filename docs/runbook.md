@@ -79,7 +79,9 @@ Source of truth: `sql/schema.sql`, with DB/user/grant SQL in `docs/DATABASE-OPTI
 - Apply `sql/soft-delete.sql` after `sql/schema.sql` on every node: it adds `deleted_at` and an
   index to `accounts` and `settings`, leaves their other columns and keys alone, and is guarded,
   so re-running it is a no-op. Readers then filter `deleted_at IS NULL` on every node — a filter
-  on one side only turns a soft-deleted row into phantom drift.
+  on one side only turns a soft-deleted row into phantom drift. The `Schema Check (MariaDB)`
+  workflow applies it twice against throwaway `accounts`/`settings` tables and asserts the
+  column, both indexes, the no-op re-run, and that a soft-deleted row revives on upsert.
 
 - Database `fiatgodx_scan`, user `'scan'@'%'`.
 - Grants: the documented pair is `SELECT, INSERT, UPDATE ON fiatgodx_scan.*` **and**
