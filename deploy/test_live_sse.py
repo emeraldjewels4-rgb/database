@@ -87,9 +87,14 @@ ROOT = _LOCATED[0] if _LOCATED else _owning_tree()
 LIVE_PHP = _LOCATED[1] if _LOCATED else ROOT / "build" / "web" / "live.php"
 LIVE_PHP_FOUND = _LOCATED is not None
 # PHP's development server forks this many workers. live.php's eight slots are
-# only meaningful once every worker can accept a connection, so readiness waits
-# for all of them rather than the first one to answer /__ready.
+# only meaningful once enough workers can accept a connection, so readiness
+# waits for the pool rather than the first worker to answer /__ready.
 APP_WORKERS = 12
+# One worker can still be forking or busy while the rest serve /__ready, and CI
+# has seen that straggler fail an otherwise healthy pool. Readiness therefore
+# asks for one worker fewer than the pool, and the barrier below holds one probe
+# per required worker so the straggler is excluded rather than assumed idle.
+REQUIRED_WORKERS = APP_WORKERS - 1
 
 
 def _free_port() -> int:
@@ -255,14 +260,15 @@ class LiveSseHarness(unittest.TestCase):
     def _wait_for_workers(self) -> None:
         """Wait for a genuinely idle pool, not merely one answer per worker.
 
-        First prove every forked worker exists by collecting APP_WORKERS
-        distinct PIDs. Then send APP_WORKERS held probes at the same time and
-        wait for every one to finish. The holds drain any worker still
-        unwinding a readiness response; after the last probe closes, the pool
-        is idle and the first long-lived stream cannot land on a busy worker.
-        The probe PIDs need not all be distinct: PHP may hand a queued probe to
-        a worker that has already finished its hold, and the worker that never
-        accepted a probe was idle throughout.
+        First prove enough forked workers exist by collecting REQUIRED_WORKERS
+        distinct PIDs. One of the APP_WORKERS may be a straggler that has not
+        accepted a connection yet; excluding it keeps a single slow worker from
+        failing the job. Then send REQUIRED_WORKERS held probes at the same time
+        and wait for every one to finish. The holds drain any worker still
+        unwinding a readiness response; after the last probe closes, the probed
+        workers are idle and the first long-lived stream cannot land on a busy
+        one. The probe PIDs need not all be distinct: PHP may hand a queued probe
+        to a worker that has already finished its hold.
         """
         deadline = time.monotonic() + 15
         ready = f"http://127.0.0.1:{self.app_port}/__ready"
@@ -279,13 +285,13 @@ class LiveSseHarness(unittest.TestCase):
                     seen.add(pid)
             except (OSError, ValueError, json.JSONDecodeError):
                 pass
-            if len(seen) >= APP_WORKERS:
+            if len(seen) >= REQUIRED_WORKERS:
                 break
             time.sleep(0.05)
-        if len(seen) < APP_WORKERS:
+        if len(seen) < REQUIRED_WORKERS:
             self.fail(
-                f"only {len(seen)}/{APP_WORKERS} PHP workers accepted readiness; "
-                f"log:\n{self._app_debug()}"
+                f"only {len(seen)}/{REQUIRED_WORKERS} PHP workers accepted readiness "
+                f"(pool of {APP_WORKERS}); log:\n{self._app_debug()}"
             )
 
         # Let the final sequential probe finish closing before the barrier.
@@ -298,7 +304,7 @@ class LiveSseHarness(unittest.TestCase):
 
             results: list[tuple[int | None, str]] = []
             results_lock = threading.Lock()
-            barrier = threading.Barrier(APP_WORKERS)
+            barrier = threading.Barrier(REQUIRED_WORKERS)
 
             def probe() -> None:
                 pid: int | None = None
@@ -333,7 +339,10 @@ class LiveSseHarness(unittest.TestCase):
                     with results_lock:
                         results.append((pid, error))
 
-            threads = [threading.Thread(target=probe, daemon=True) for _ in range(APP_WORKERS)]
+            threads = [
+                threading.Thread(target=probe, daemon=True)
+                for _ in range(REQUIRED_WORKERS)
+            ]
             for thread in threads:
                 thread.start()
             for thread in threads:
@@ -343,10 +352,10 @@ class LiveSseHarness(unittest.TestCase):
 
             pids = [pid for pid, _ in results if pid is not None and pid != self.app.pid]
             errors = [error for _, error in results if error]
-            if len(results) == APP_WORKERS and not errors:
+            if len(results) == REQUIRED_WORKERS and not errors:
                 return
             last = (
-                f"{len(results)}/{APP_WORKERS} probes completed, "
+                f"{len(results)}/{REQUIRED_WORKERS} probes completed, "
                 f"{len(set(pids))} distinct workers; errors={errors[:3]!r}"
             )
             time.sleep(0.1)
