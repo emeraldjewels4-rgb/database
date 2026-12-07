@@ -27,7 +27,8 @@ overrides the search:
 The suite skips with a clear reason when the PHP CLI or live.php is missing. The
 15-second rotation test deliberately takes about 15 seconds, and the
 readiness-tolerance test skips where a PHP worker cannot be suspended (no
-SIGSTOP/SIGCONT, process groups or pgrep).
+SIGSTOP/SIGCONT, process groups or pgrep) or where PHP forks fewer than
+APP_WORKERS workers.
 """
 
 from __future__ import annotations
@@ -548,7 +549,9 @@ class ReadinessToleranceHarness(_PhpPoolHarness):
     here stopped with SIGSTOP so it cannot answer /__ready at all. The pool is
     degraded to exactly REQUIRED_WORKERS answering workers, so setup succeeds
     only because readiness tolerates the missing worker; a harness that waited
-    for the whole pool would fail here instead.
+    for the whole pool would fail here instead. Where PHP forks fewer than
+    APP_WORKERS workers the state cannot be built, so the test skips rather
+    than failing; a readiness regression still fails it.
     """
 
     def setUp(self) -> None:
@@ -594,9 +597,11 @@ class ReadinessToleranceHarness(_PhpPoolHarness):
                 break
             time.sleep(0.05)
         if len(workers) < APP_WORKERS:
-            self.fail(
-                f"PHP forked {len(workers)}/{APP_WORKERS} workers before readiness; "
-                f"log:\n{self._app_debug()}"
+            # Without the whole pool there is no straggler to reproduce: every
+            # worker could answer and readiness would prove nothing.
+            self.skipTest(
+                f"PHP forked {len(workers)} of {APP_WORKERS} workers, so the "
+                f"{REQUIRED_WORKERS}-of-{APP_WORKERS} pool state cannot be built"
             )
 
         # PHP can fork an extra worker above PHP_CLI_SERVER_WORKERS, so stop
