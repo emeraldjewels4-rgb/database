@@ -29,6 +29,8 @@ no runtime state and no database dumps are stored here.
   test-gate-cases.sh           pins the gate's decision table (run by dry-run.sh)
   test_live_sse.py             fiatlord's live.php SSE harness, carried here so the mirror
                                cannot delete it; skips without PHP and build/web/live.php
+  test_live_origin.py          fiatlord's live.php origin cases, carried the same way;
+                               skips without PHP, and fails when build/web/live.php is absent
   connect-distributed.properties
   connectors/
     source-mariadb.json        Debezium source (one set for the project)
@@ -68,10 +70,13 @@ no runtime state and no database dumps are stored here.
 **Mirror.** `emeraldjewels4-rgb/fiatlord` carries this repository under `database/`,
 refreshed on every push to `main` by `.github/workflows/mirror-fiatlord.yml`. That job
 replaces the whole directory, so anything fiatlord keeps there and this repository does
-not have is deleted; `deploy/test_live_sse.py` is carried here for the one thing
-fiatlord still runs out of the copy (`dashboard.yml` imports it as
-`database.deploy.test_live_sse`), and the job refuses to run if the extraction loses
-it. `.github/` is excluded, by a git pathspec and an assertion after extraction rather
+not have is deleted; `deploy/test_live_sse.py` and `deploy/test_live_origin.py` are
+carried here for the two things fiatlord still runs out of the copy (`dashboard.yml`
+imports them as `database.deploy.test_live_sse` and `database.deploy.test_live_origin`),
+and the job refuses to run if the extraction loses either. The origin file keeps
+fiatlord's behaviour exactly: it skips only when PHP is missing, so a vanished
+`build/web/live.php` is a failure there, not a skip. `.github/` is excluded, by a
+git pathspec and an assertion after extraction rather
 than the `tar` pattern that matched nothing. The job pushes with the `FIATLORD_TOKEN`
 secret (a fine-grained token with `Contents: read and write` on fiatlord) and skips
 with a warning until the secret exists.
