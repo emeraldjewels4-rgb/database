@@ -5,10 +5,11 @@ name: Mirror database/ into fiatlord
 # touched, and the commit goes straight to fiatlord's main.
 #
 # database/ is replaced wholesale, so a file fiatlord keeps there and this
-# repository does not have is deleted. That is why deploy/test_live_sse.py is
-# carried here: fiatlord's .github/workflows/dashboard.yml runs it as
-# database.deploy.test_live_sse, and the step below refuses to run if it is
-# missing. The .github exclusion is a git pathspec and is asserted after the
+# repository does not have is deleted. That is why deploy/test_live_sse.py and
+# deploy/test_live_origin.py are carried here: fiatlord's
+# .github/workflows/dashboard.yml runs them as database.deploy.test_live_sse and
+# database.deploy.test_live_origin, and the step below refuses to run if either
+# is missing. The .github exclusion is a git pathspec and is asserted after the
 # extraction -- `tar --exclude='./.github'` matched nothing, because git
 # archive names its members without a leading ./.
 #
@@ -78,12 +79,14 @@ jobs:
             find database/.github -type f
             exit 1
           fi
-          # fiatlord's dashboard.yml imports this file from the mirrored copy; if the
-          # extraction loses it, that job breaks on the next fiatlord run.
-          if [ ! -f database/deploy/test_live_sse.py ]; then
-            echo "::error::database/deploy/test_live_sse.py is missing; fiatlord's dashboard.yml imports it as database.deploy.test_live_sse"
-            exit 1
-          fi
+          # fiatlord's dashboard.yml imports these files from the mirrored copy; if
+          # the extraction loses one, that job breaks on the next fiatlord run.
+          for name in test_live_sse.py test_live_origin.py; do
+            if [ ! -f "database/deploy/${name}" ]; then
+              echo "::error::database/deploy/${name} is missing; fiatlord's dashboard.yml imports it as database.deploy.${name%.py}"
+              exit 1
+            fi
+          done
           git add -A database
           if git diff --cached --quiet; then
             echo "database/ is already current; nothing to commit."
