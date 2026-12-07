@@ -173,6 +173,11 @@ class _PhpPoolHarness(unittest.TestCase):
                 "harness against one"
             )
 
+        # Registered before any resource exists so it also runs when setUp
+        # fails partway through: unittest skips tearDown in that case, which
+        # would otherwise leave the PHP pool running.
+        self.addCleanup(self._shutdown)
+
         self.temp = tempfile.TemporaryDirectory(prefix="live-sse-")
         self.temp_path = Path(self.temp.name)
         self.upstream_state = _UpstreamState()
@@ -230,24 +235,29 @@ class _PhpPoolHarness(unittest.TestCase):
     def _before_readiness(self) -> None:
         """Hook for tests that degrade the pool before readiness is checked."""
 
-    def tearDown(self) -> None:
-        if getattr(self, "app", None) is not None:
-            if self.app.poll() is None:
+    def _shutdown(self) -> None:
+        """Stop whatever setUp started, including a partly built fixture."""
+        app = getattr(self, "app", None)
+        if app is not None and app.poll() is None:
+            try:
+                os.killpg(app.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(self.app.pid, signal.SIGTERM)
+                    os.killpg(app.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                try:
-                    self.app.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(self.app.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    self.app.wait(timeout=5)
-            self.app_log_handle.close()
+                app.wait(timeout=5)
+        log_handle = getattr(self, "app_log_handle", None)
+        if log_handle is not None:
+            log_handle.close()
         if getattr(self, "upstream", None) is not None:
-            self.upstream.shutdown()
+            thread = getattr(self, "upstream_thread", None)
+            if thread is not None and thread.is_alive():
+                self.upstream.shutdown()
             self.upstream.server_close()
         if getattr(self, "temp", None) is not None:
             self.temp.cleanup()
@@ -559,19 +569,21 @@ class ReadinessToleranceHarness(_PhpPoolHarness):
         self.suspended: list[int] = []
         super().setUp()
 
-    def tearDown(self) -> None:
+    def _resume_suspended(self) -> None:
         # A stopped worker holds SIGTERM until it runs again; resume them so the
         # pool shuts down normally with the rest of its process group.
-        for pid in self.suspended:
+        for pid in getattr(self, "suspended", []):
             try:
                 os.kill(pid, signal.SIGCONT)
             except ProcessLookupError:
                 pass
         self.suspended = []
-        super().tearDown()
 
     def _before_readiness(self) -> None:
         """Stop the workers that leave only REQUIRED_WORKERS able to answer."""
+        # Registered after the pool shutdown cleanup, so it runs first even if
+        # readiness fails with a worker still stopped.
+        self.addCleanup(self._resume_suspended)
         deadline = time.monotonic() + 10
         workers: list[int] = []
         while time.monotonic() < deadline:
@@ -591,8 +603,8 @@ class ReadinessToleranceHarness(_PhpPoolHarness):
         # whatever leaves exactly the tolerated count answering: one worker on
         # a pool of APP_WORKERS.
         for pid in workers[REQUIRED_WORKERS:]:
-            os.kill(pid, signal.SIGSTOP)
             self.suspended.append(pid)
+            os.kill(pid, signal.SIGSTOP)
 
     def _pool_workers(self) -> list[int]:
         """The PHP development server's forked worker PIDs."""
