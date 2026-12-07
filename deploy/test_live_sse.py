@@ -25,7 +25,9 @@ overrides the search:
     LIVE_PHP=/path/to/live.php python3 -m unittest deploy.test_live_sse -v
 
 The suite skips with a clear reason when the PHP CLI or live.php is missing. The
-15-second rotation test deliberately takes about 15 seconds.
+15-second rotation test deliberately takes about 15 seconds, and the
+readiness-tolerance test skips where a PHP worker cannot be suspended (no
+SIGSTOP/SIGCONT, process groups or pgrep).
 """
 
 from __future__ import annotations
@@ -153,7 +155,11 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
         pass
 
 
-class LiveSseHarness(unittest.TestCase):
+class _PhpPoolHarness(unittest.TestCase):
+    """Start a real PHP worker pool serving live.php, then check readiness."""
+
+    ready_workers: frozenset[int] = frozenset()
+
     def setUp(self) -> None:
         self.php = os.environ.get("PHP_BIN") or shutil.which("php")
         if not self.php:
@@ -218,7 +224,11 @@ class LiveSseHarness(unittest.TestCase):
             start_new_session=True,
         )
         self._wait_for_app()
+        self._before_readiness()
         self._wait_for_workers()
+
+    def _before_readiness(self) -> None:
+        """Hook for tests that degrade the pool before readiness is checked."""
 
     def tearDown(self) -> None:
         if getattr(self, "app", None) is not None:
@@ -268,7 +278,8 @@ class LiveSseHarness(unittest.TestCase):
         unwinding a readiness response; after the last probe closes, the probed
         workers are idle and the first long-lived stream cannot land on a busy
         one. The probe PIDs need not all be distinct: PHP may hand a queued probe
-        to a worker that has already finished its hold.
+        to a worker that has already finished its hold. The PIDs that answered
+        are kept in `ready_workers` for tests that degrade the pool deliberately.
         """
         deadline = time.monotonic() + 15
         ready = f"http://127.0.0.1:{self.app_port}/__ready"
@@ -293,6 +304,7 @@ class LiveSseHarness(unittest.TestCase):
                 f"only {len(seen)}/{REQUIRED_WORKERS} PHP workers accepted readiness "
                 f"(pool of {APP_WORKERS}); log:\n{self._app_debug()}"
             )
+        self.ready_workers = frozenset(seen)
 
         # Let the final sequential probe finish closing before the barrier.
         time.sleep(0.2)
@@ -395,6 +407,9 @@ class LiveSseHarness(unittest.TestCase):
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             if line:
                 yield line
+
+class LiveSseHarness(_PhpPoolHarness):
+    """live.php's stream behaviour: rotation, stream cap and shared cache."""
 
     def test_stream_rotates_after_fifteen_seconds(self) -> None:
         started = time.monotonic()
@@ -514,6 +529,100 @@ class LiveSseHarness(unittest.TestCase):
             with connections_lock:
                 for connection in connections:
                     connection.close()
+
+
+class ReadinessToleranceHarness(_PhpPoolHarness):
+    """Readiness must still succeed when the pool is one worker short.
+
+    This is CI's straggler at its worst: a forked worker that never serves,
+    here stopped with SIGSTOP so it cannot answer /__ready at all. The pool is
+    degraded to exactly REQUIRED_WORKERS answering workers, so setup succeeds
+    only because readiness tolerates the missing worker; a harness that waited
+    for the whole pool would fail here instead.
+    """
+
+    def setUp(self) -> None:
+        if (
+            not hasattr(signal, "SIGSTOP")
+            or not hasattr(signal, "SIGCONT")
+            or not hasattr(os, "killpg")
+        ):
+            self.skipTest(
+                "this platform cannot suspend a PHP worker (no SIGSTOP/SIGCONT or "
+                "process groups), so the readiness tolerance cannot be exercised"
+            )
+        if shutil.which("pgrep") is None:
+            self.skipTest(
+                "pgrep is not installed, so the PHP worker processes cannot be found "
+                "to suspend one"
+            )
+        self.suspended: list[int] = []
+        super().setUp()
+
+    def tearDown(self) -> None:
+        # A stopped worker holds SIGTERM until it runs again; resume them so the
+        # pool shuts down normally with the rest of its process group.
+        for pid in self.suspended:
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+        self.suspended = []
+        super().tearDown()
+
+    def _before_readiness(self) -> None:
+        """Stop the workers that leave only REQUIRED_WORKERS able to answer."""
+        deadline = time.monotonic() + 10
+        workers: list[int] = []
+        while time.monotonic() < deadline:
+            if self.app.poll() is not None:
+                break
+            workers = self._pool_workers()
+            if len(workers) >= APP_WORKERS:
+                break
+            time.sleep(0.05)
+        if len(workers) < APP_WORKERS:
+            self.fail(
+                f"PHP forked {len(workers)}/{APP_WORKERS} workers before readiness; "
+                f"log:\n{self._app_debug()}"
+            )
+
+        # PHP can fork an extra worker above PHP_CLI_SERVER_WORKERS, so stop
+        # whatever leaves exactly the tolerated count answering: one worker on
+        # a pool of APP_WORKERS.
+        for pid in workers[REQUIRED_WORKERS:]:
+            os.kill(pid, signal.SIGSTOP)
+            self.suspended.append(pid)
+
+    def _pool_workers(self) -> list[int]:
+        """The PHP development server's forked worker PIDs."""
+        result = subprocess.run(
+            ["pgrep", "-P", str(self.app.pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode not in (0, 1):  # 1 is an empty pool, still forking
+            self.fail(
+                f"pgrep -P {self.app.pid} failed: {result.stderr.strip()}; "
+                f"log:\n{self._app_debug()}"
+            )
+        return [int(line) for line in result.stdout.split() if line.isdigit()]
+
+    def test_setup_succeeds_with_a_suspended_worker(self) -> None:
+        self.assertNotEqual(self.suspended, [], "no worker was suspended")
+        self.assertEqual(
+            len(self.ready_workers),
+            REQUIRED_WORKERS,
+            f"readiness accepted {len(self.ready_workers)} of {APP_WORKERS} workers "
+            f"with {len(self.suspended)} suspended: {sorted(self.ready_workers)}",
+        )
+        for pid in self.suspended:
+            self.assertNotIn(
+                pid,
+                self.ready_workers,
+                "a suspended worker answered readiness, so nothing was reproduced",
+            )
 
 
 if __name__ == "__main__":
