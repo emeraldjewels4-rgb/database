@@ -64,7 +64,8 @@ no runtime state and no database dumps are stored here.
   DATABASE-OPTIONS.md          create/user/grant/ingest/refresh/verify commands
   soft-delete-recon.md         why the recon comparison filters deleted_at per node
 /.github/workflows            schema, readers, connector configs, byte identity,
-                              the deposit dry run, and the mirror to fiatlord
+                              the deposit dry run, the mirror to fiatlord and its
+                              divergence guard, and the SSE readiness mutation job
 ```
 
 **Mirror.** `emeraldjewels4-rgb/fiatlord` carries this repository under `database/`,
@@ -77,9 +78,25 @@ and the job refuses to run if the extraction loses either. The origin file keeps
 fiatlord's behaviour exactly: it skips only when PHP is missing, so a vanished
 `build/web/live.php` is a failure there, not a skip. `.github/` is excluded, by a
 git pathspec and an assertion after extraction rather
-than the `tar` pattern that matched nothing. The job pushes with the `FIATLORD_TOKEN`
-secret (a fine-grained token with `Contents: read and write` on fiatlord) and skips
-with a warning until the secret exists.
+than the `tar` pattern that matched nothing. Before deleting anything,
+`.github/scripts/mirror_divergence.py` compares fiatlord's tracked files under
+`database/` with the tree that would replace them and fails on a path fiatlord only
+has (the replacement deletes it) or holds with different content (the replacement
+reverts it), annotating each path that would be lost. The comparison is
+against `main`, not against the commit fiatlord was last synced to, so a copy that is
+merely behind fails it too; a manual run can set `allow_divergence` to proceed, and
+the sync commit then records that the divergence was allowed. The job pushes with
+the `FIATLORD_TOKEN` secret (a fine-grained token with `Contents: read and write` on
+fiatlord) and skips with a warning until the secret exists.
+
+**Readiness guard.** `.github/workflows/readiness-guard-check.yml` keeps the
+readiness tests in `deploy/test_live_sse.py` load-bearing: it copies the harness,
+restores `REQUIRED_WORKERS = APP_WORKERS`, and requires the suite to fail on the
+readiness threshold (`only 11/12 PHP workers accepted readiness`). A green run means
+the 11-of-12 tolerance test still fails when the full pool is required again, and a
+suite that passes the mutated copy fails the job. It runs when the harness or that
+workflow changes, clones fiatlord for `build/web/live.php`, installs a PHP CLI, and
+runs the mutated copy only — the real harness is never mutated in place.
 
 ### Key Design Elements
 - **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10

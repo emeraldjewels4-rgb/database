@@ -13,6 +13,14 @@ name: Mirror database/ into fiatlord
 # extraction -- `tar --exclude='./.github'` matched nothing, because git
 # archive names its members without a leading ./.
 #
+# Before anything is deleted, `.github/scripts/mirror_divergence.py` compares
+# fiatlord's tracked files under database/ with the tree that is about to
+# replace them. A path fiatlord only has would be deleted, and a path both have
+# with different content or mode would be reverted -- sql/schema.sql has
+# diverged that way -- and neither is visible in the resulting sync commit. The
+# step fails on such a divergence; a manual run can set allow_divergence to
+# annotate it and proceed anyway.
+#
 # The workflow's own GITHUB_TOKEN can only push to this repository, so it needs
 # a token that reaches fiatlord: store a fine-grained PAT with Contents: read
 # and write on emeraldjewels4-rgb/fiatlord as the FIATLORD_TOKEN secret. Until
@@ -22,6 +30,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      allow_divergence:
+        description: >-
+          Replace database/ even when fiatlord holds paths this repository does
+          not, or holds different content, so they are deleted or reverted.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,8 +77,23 @@ jobs:
           path: dest
           fetch-depth: 1
 
+      - name: Check what replacing database/ would discard
+        if: steps.token.outputs.present == 'true'
+        env:
+          ALLOW_DIVERGENCE: ${{ inputs.allow_divergence }}
+        run: |
+          set -euo pipefail
+          allow=()
+          if [ "${ALLOW_DIVERGENCE:-false}" = "true" ]; then
+            allow+=(--allow)
+          fi
+          python3 src/.github/scripts/mirror_divergence.py \
+            --src src --dest dest "${allow[@]}"
+
       - name: Replace fiatlord's database/ with this repository's tree
         if: steps.token.outputs.present == 'true'
+        env:
+          ALLOW_DIVERGENCE: ${{ inputs.allow_divergence }}
         run: |
           set -euo pipefail
           cd dest
@@ -92,5 +122,9 @@ jobs:
             echo "database/ is already current; nothing to commit."
             exit 0
           fi
-          git commit -m "Sync database/ with emeraldjewels4-rgb/database@${GITHUB_SHA::7}"
+          message="Sync database/ with emeraldjewels4-rgb/database@${GITHUB_SHA::7}"
+          if [ "${ALLOW_DIVERGENCE:-false}" = "true" ]; then
+            message+=$'\n\n'"Divergence was allowed for this run: paths fiatlord held in database/ that this repository did not, or held with different content, were deleted or reverted."
+          fi
+          git commit -m "$message"
           git push origin HEAD:main

@@ -25,10 +25,12 @@ overrides the search:
     LIVE_PHP=/path/to/live.php python3 -m unittest deploy.test_live_sse -v
 
 The suite skips with a clear reason when the PHP CLI or live.php is missing. The
-15-second rotation test deliberately takes about 15 seconds, and the
-readiness-tolerance test skips where a PHP worker cannot be suspended (no
-SIGSTOP/SIGCONT, process groups or pgrep) or where PHP forks fewer than
-APP_WORKERS workers.
+15-second rotation test deliberately takes about 15 seconds. Two tests pin the
+readiness tolerance: the short-pool test asks PHP for one worker fewer than the
+pool and needs no signals, so the rule stays guarded where suspending a worker
+is impossible; the suspended-worker test, which skips where a PHP worker cannot
+be suspended (no SIGSTOP/SIGCONT, process groups or pgrep) or where PHP forks
+fewer than APP_WORKERS workers, reproduces a worker that never answers.
 """
 
 from __future__ import annotations
@@ -204,7 +206,7 @@ class _PhpPoolHarness(unittest.TestCase):
 
         self.app_port = _free_port()
         env = os.environ.copy()
-        env["PHP_CLI_SERVER_WORKERS"] = str(APP_WORKERS)
+        env["PHP_CLI_SERVER_WORKERS"] = str(self._pool_size())
         # Cache and slot lock files live under sys_get_temp_dir(). Isolate them
         # from other runs so a previous harness cannot leave a slot held.
         env["TMPDIR"] = str(self.temp_path)
@@ -235,6 +237,14 @@ class _PhpPoolHarness(unittest.TestCase):
 
     def _before_readiness(self) -> None:
         """Hook for tests that degrade the pool before readiness is checked."""
+
+    def _pool_size(self) -> int:
+        """How many workers PHP is told to fork; APP_WORKERS unless overridden.
+
+        The short-pool test asks for one fewer so it can build the tolerated
+        state without stopping a worker or inspecting processes.
+        """
+        return APP_WORKERS
 
     def _shutdown(self) -> None:
         """Stop whatever setUp started, including a partly built fixture."""
@@ -540,6 +550,30 @@ class LiveSseHarness(_PhpPoolHarness):
             with connections_lock:
                 for connection in connections:
                     connection.close()
+
+
+class ShortPoolHarness(_PhpPoolHarness):
+    """Readiness must still succeed when PHP forks one worker fewer.
+
+    CI's straggler is a worker that never serves. This reproduces its effect
+    without SIGSTOP, SIGCONT, process groups or pgrep: PHP is asked for
+    APP_WORKERS - 1 workers, so exactly REQUIRED_WORKERS can answer, and setup
+    succeeds only because readiness asks for one fewer than the pool. With the
+    full count restored it times out and fails, which is the regression this
+    guards. A PHP build that forked more workers than it was asked for would
+    weaken it; the suspended-worker test remains the check on a real straggler.
+    """
+
+    def _pool_size(self) -> int:
+        return APP_WORKERS - 1
+
+    def test_setup_succeeds_with_one_fewer_worker(self) -> None:
+        self.assertEqual(
+            len(self.ready_workers),
+            REQUIRED_WORKERS,
+            f"readiness recorded {len(self.ready_workers)} of the "
+            f"{APP_WORKERS - 1} workers PHP forked: {sorted(self.ready_workers)}",
+        )
 
 
 class ReadinessToleranceHarness(_PhpPoolHarness):

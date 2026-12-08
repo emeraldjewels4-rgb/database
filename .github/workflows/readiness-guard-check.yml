@@ -1,0 +1,108 @@
+name: SSE readiness guard
+
+# The readiness tests in deploy/test_live_sse.py only guard the 11-of-12 rule
+# while that rule exists. This job restores the old full-pool requirement in a
+# throwaway copy and asserts the suite then fails on the readiness threshold,
+# so a refactor that quietly stops the tests from guarding anything shows up as
+# a red job instead of a green one.
+#
+# The suite needs a PHP CLI and fiatlord's build/web/live.php, which is tracked
+# in that repository, so this job clones it read-only. Nothing else in this
+# repository runs the harness; this job runs a mutated copy only, never the
+# real one.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - deploy/test_live_sse.py
+      - .github/workflows/readiness-guard-check.yml
+  pull_request:
+    paths:
+      - deploy/test_live_sse.py
+      - .github/workflows/readiness-guard-check.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: readiness-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 1
+
+      # ubuntu-latest already carries a PHP CLI, which is what php-syntax.yml
+      # relies on too; install one only if the image ever drops it.
+      - name: Make sure a PHP CLI is available
+        run: |
+          set -euo pipefail
+          if ! command -v php >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends php-cli
+          fi
+          php -v | head -1
+
+      - name: Fetch fiatlord's live.php
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/emeraldjewels4-rgb/fiatlord.git "$RUNNER_TEMP/fiatlord"
+          if [ ! -f "$RUNNER_TEMP/fiatlord/build/web/live.php" ]; then
+            echo "::error::fiatlord's build/web/live.php is missing from the clone; the harness cannot run without it"
+            exit 1
+          fi
+          echo "LIVE_PHP=$RUNNER_TEMP/fiatlord/build/web/live.php" >> "$GITHUB_ENV"
+
+      - name: Build the copy that requires the full pool again
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mutant/deploy"
+          cp deploy/test_live_sse.py "$RUNNER_TEMP/mutant/deploy/"
+          mutant="$RUNNER_TEMP/mutant/deploy/test_live_sse.py"
+          sed -i 's/^REQUIRED_WORKERS = APP_WORKERS - 1$/REQUIRED_WORKERS = APP_WORKERS/' "$mutant"
+          # Fail loudly if the anchor moved rather than silently mutating nothing.
+          if grep -q '^REQUIRED_WORKERS = APP_WORKERS - 1$' "$mutant" \
+            || ! grep -q '^REQUIRED_WORKERS = APP_WORKERS$' "$mutant"; then
+            echo "::error::could not restore REQUIRED_WORKERS = APP_WORKERS in the copy; the constant's line changed, so update this workflow's sed expression"
+            exit 1
+          fi
+          app_workers=$(sed -n 's/^APP_WORKERS = \([0-9][0-9]*\)$/\1/p' deploy/test_live_sse.py)
+          if [ -z "$app_workers" ]; then
+            echo "::error::APP_WORKERS is not a plain integer literal in deploy/test_live_sse.py"
+            exit 1
+          fi
+          echo "EXPECTED_READINESS=only $((app_workers - 1))/$app_workers PHP workers accepted readiness" >> "$GITHUB_ENV"
+          echo "the copy now requires all $app_workers workers"
+
+      - name: The mutated suite must fail on the readiness threshold
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/mutant"
+          set +e
+          timeout 300 python3 -m unittest deploy.test_live_sse -v >"$RUNNER_TEMP/mutant.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/mutant.log"
+          {
+            echo "### SSE readiness guard"
+            echo ""
+            echo "- mutated suite exit status: $status (expected non-zero)"
+            echo "- required failure text: \`$EXPECTED_READINESS\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -eq 0 ]; then
+            echo "::error::the suite passed with REQUIRED_WORKERS = APP_WORKERS, so the readiness tests no longer fail when the full pool is required and are not guarding anything"
+            exit 1
+          fi
+          if ! grep -qF "$EXPECTED_READINESS" "$RUNNER_TEMP/mutant.log"; then
+            echo "::error::the mutated suite failed, but not on the readiness threshold (\`$EXPECTED_READINESS\`), so this check proves nothing"
+            exit 1
+          fi
+          echo "the mutated suite failed on '$EXPECTED_READINESS', as intended"
