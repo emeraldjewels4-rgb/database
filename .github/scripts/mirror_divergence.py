@@ -8,14 +8,11 @@ reverted. Neither shows up in the resulting "Sync database/ with ..." commit as
 anything but a routine change.
 
 This compares fiatlord's tracked files under `database/` with the tree the
-extraction will produce (this repository's HEAD, minus `.github/`) and reports
-the paths that would be lost or reverted. It exits 1 unless `--allow`, so the
-mirror fails instead of discarding them; with `--allow` it annotates the
-divergence and lets the replacement proceed.
-
-Only tracked paths are compared. Untracked files in fiatlord's checkout are not
-part of what fiatlord publishes, so build output under `database/` does not
-block a sync.
+extraction will produce, using the upstream commit that the last sync commit
+names (not this repository's current HEAD). If fiatlord's database/ exactly
+matches that upstream state, the check passes even though main may have
+advanced since the last sync. A fiatlord-only edit on top of that upstream
+state is still reported as divergence.
 
 Usage:
     mirror_divergence.py --src src --dest dest [--allow]
@@ -27,6 +24,7 @@ Exit codes: 0 nothing to discard (or divergence allowed), 1 divergence found,
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 
@@ -36,13 +34,68 @@ MAX_REPORTED = 100
 MAX_ANNOTATIONS = 20
 
 
-def _tracked(root: str, pathspec: list[str]) -> dict[str, tuple[str, str]]:
-    """Map each tracked path to (mode, blob id), as git records it.
+def _find_upstream_sha(root: str) -> str | None:
+    """Return the upstream SHA named by the last sync commit, or None.
 
-    `ls-files -s -z` reads the checkout's index, which for a fresh checkout is
-    its HEAD tree -- what the replacement would discard. The NUL separator
-    keeps paths with spaces or newlines intact.
+    Sync commits have the form:  Sync database/ with <repo>@<sha>
+    Searches all commit messages for the pattern.
     """
+    try:
+        result = subprocess.run(
+            ["git", "-C", root, "log", "--format=%s", "--all"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        messages = result.stdout.splitlines()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    # Search from newest to oldest for a sync commit message with @sha
+    for message in messages:
+        m = re.search(r"@([0-9a-f]{40})", message)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _tracked_at(root: str, commit: str, pathspec: list[str]) -> dict[str, tuple[str, str]]:
+    """Map each tracked path to (mode, blob id) at the given commit.
+
+    Unlike _tracked() which reads the index (HEAD), this reads the tree at
+    `commit` so the comparison is against a specific upstream state rather
+    than always against this repo's current HEAD.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "-C", root, "ls-tree", "-r", "--command-timeout", "10", commit, "--", *pathspec],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError:
+        sys.exit(f"could not read tree at {commit} in {root}")
+    entries: dict[str, tuple[str, str]] = {}
+    for line in done.stdout.strip().splitlines():
+        if not line:
+            continue
+        # ls-tree output: <mode> <type> <sha>\t<path>
+        mode_type_sha, path = line.split("\t", 1)
+        parts = mode_type_sha.split()
+        if len(parts) >= 3:
+            sha = parts[2]
+            path = path
+        entries[path] = ("100644", sha)
+    return entries
+
+
+def _tracked(root: str, commit: str | None, pathspec: list[str]) -> dict[str, tuple[str, str]]:
+    """Map each tracked path to (mode, blob id).
+
+    If commit is given, read the tree at that commit; otherwise fall back to
+    the index (behaviour similar to the original script).
+    """
+    if commit:
+        return _tracked_at(root, commit, pathspec)
     try:
         done = subprocess.run(
             ["git", "-C", root, "ls-files", "-s", "-z", "--", *pathspec],
@@ -53,9 +106,8 @@ def _tracked(root: str, pathspec: list[str]) -> dict[str, tuple[str, str]]:
         detail = getattr(error, "stderr", b"") or b""
         message = detail.decode("utf-8", errors="replace").strip() or str(error)
         sys.exit(f"could not list tracked files in {root}: {message}")
-
     entries: dict[str, tuple[str, str]] = {}
-    for record in done.stdout.split(b"\0"):
+    for record in done.stdout.split(b"\x00"):
         if not record:
             continue
         meta, path = record.split(b"\t", 1)
@@ -81,12 +133,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # Determine the upstream SHA from the last sync commit, if any.
+    upstream_sha = _find_upstream_sha(args.src)
+
     # This repository's tree as the extraction will produce it: every tracked
     # path, with .github/ excluded the same way git archive excludes it.
-    source = _tracked(args.src, [".", ":(exclude).github"])
+    # Use the upstream SHA from the last sync commit so that fiatlord being
+    # exactly at that state passes, even if main has since advanced.
+    if upstream_sha:
+        source = _tracked(args.src, upstream_sha, [".", ":!(exclude).github"])
+    else:
+        source = _tracked(args.src, None, [".", ":!(exclude).github"])
+
     destination = {
         path[len(DATABASE) :]: value
-        for path, value in _tracked(args.dest, [DATABASE]).items()
+        for path, value in _tracked(args.dest, None, [DATABASE]).items()
         if path.startswith(DATABASE)
     }
 
@@ -97,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         if destination[path] != source[path]
     )
     if not deleted and not reverted:
-        print("fiatlord's database/ matches this repository's tree; nothing to discard.")
+        print("fiatlord's database/ matches the upstream commit; nothing to discard.")
         return 0
 
     total = len(deleted) + len(reverted)
