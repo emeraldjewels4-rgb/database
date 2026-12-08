@@ -182,9 +182,28 @@ prefers the per-node file when both exist — no per-node file is present today:
       ledger. It sets no `delete.enabled` and no `pk.mode`, and its unwrap drops delete events, so
       a delete never reaches a ledger row — and `sql/schema.sql`'s `ledger_entries_no_delete`
       trigger refuses a DELETE of a row it matches at the database as well.
+
+**Topic contract.** The generic source uses `topic.prefix=fiatgodx`, so its topics are
+`fiatgodx.fiatgodx_scan.<table>`. A per-node source uses `topic.prefix=fiatgodx.<node>`, so its
+topics are `fiatgodx.<node>.fiatgodx_scan.<table>`. The sinks cover both modes with
+`topics.regex` (not `topics`):
+
+- mutable: `^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.(?:accounts|settings)$`
+- ledger: `^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.ledger_entries$`
+
+Both routes use `^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.(.+)$` with replacement `$1`, so the
+target table is `accounts`, `settings` or `ledger_entries`, never a database-prefixed name.
+Run one source mode per Kafka cluster; running both publishes each change twice.
+
+- [ ] Check: source `topic.prefix` is `fiatgodx` for generic mode or `fiatgodx.<node>` for
+      per-node mode, and a published row lands on the matching topic.
+- [ ] Check: both sinks set `topics.regex` to the patterns above and set no `topics` key.
+- [ ] Check: both `RegexRouter` transforms use the shared regex and `$1`, so a consumed record
+      targets `accounts`, `settings` or `ledger_entries`.
+- [ ] Check: only one source mode is running for a given Kafka cluster.
 - [ ] Check: connector `name` fields are stable and identical to what a re-register on upgrade
       would use (upgrade re-registers under the same names).
-- [ ] Check: both sinks list `unwrap` first in `transforms`, with
+- [ ] Check: both sinks list `unwrap,route` in `transforms` (no `stripPrefix`), with
       `transforms.unwrap.type=io.debezium.transforms.ExtractNewRecordState` and
       `delete.handling.mode=drop`. Without the unwrap a sink receives the change-event envelope,
       not a row. Then check that neither sink sets `delete.enabled`, that the mutable sink sets

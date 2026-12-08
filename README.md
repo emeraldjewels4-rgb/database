@@ -98,15 +98,41 @@ suite that passes the mutated copy fails the job. It runs when the harness or th
 workflow changes, clones fiatlord for `build/web/live.php`, installs a PHP CLI, and
 runs the mutated copy only — the real harness is never mutated in place.
 
+## Kafka topic contract
+
+The generic and per-node source modes publish the same tables under different topic prefixes:
+
+| Source mode | `topic.prefix` | `accounts` topic |
+| --- | --- | --- |
+| Generic | `fiatgodx` | `fiatgodx.fiatgodx_scan.accounts` |
+| Per-node | `fiatgodx.<node>` | `fiatgodx.linux.fiatgodx_scan.accounts` |
+
+The captured tables are `ledger_entries`, `cached_balance`, `accounts` and `settings`. The
+sinks consume only `accounts`, `settings` and `ledger_entries`; `cached_balance` is maintained
+by the local trigger and has no sink.
+
+Both sinks use `topics.regex` rather than a fixed `topics` list, so the same registration
+works for either mode:
+
+- mutable: `^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.(?:accounts|settings)$`
+- ledger: `^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.ledger_entries$`
+
+Each sink then runs a `RegexRouter` with
+`^fiatgodx(?:\.[^.]+)?\.fiatgodx_scan\.(.+)$` and replacement `$1`, so the JDBC sink writes
+`accounts`, `settings` or `ledger_entries` into `fiatgodx_scan` without a database prefix.
+
+Run one source mode per Kafka cluster. If the generic and per-node sources both run, every row
+change is published twice and the sinks apply both copies.
+
 ### Key Design Elements
 - **Three hosts**: Windows VPS `108.181.154.182:10006`, Linux `93.127.143.98:10063`, x10
 - **MariaDB per node**: `ledger_entries` (insert-only rows; the ledger sink drops delete events and `sql/schema.sql` refuses a DELETE of a row it matches), `cached_balance` (trigger-maintained on insert only), `origin_node` includes `x10`
-- **Kafka Connect**: Debezium source (strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (upsert + soft delete via `deleted_at` for mutable; insert-only for `ledger_entries`, whose deletes are filtered out and refused by a trigger); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
+- **Kafka Connect**: Debezium source (generic `topic.prefix=fiatgodx`; per-node `topic.prefix=fiatgodx.<node>`; strips `origin_node` via `RemoveField$SPECIFIED`; it does not drop other nodes' events), JDBC sinks (`topics.regex` covers both modes; upsert + soft delete via `deleted_at` for mutable; insert-only for `ledger_entries`, whose deletes are filtered out and refused by a trigger); `OriginNodePredicate.java` exists but is not wired into any connector or properties file
 - **Exit-code convention**: `0` PASS, `1` FAIL, `2` HARNESS ERROR, `3` BLOCKED, `4` NOT RUN, `64` EX_USAGE; severity `0 < 4 < 1 < 3 < 64 < 2`
 - **--coins-check**: exit `0` fresh, `1` stale, `2` unreadable timestamp, `3` refresh not configured, `64` usage (this script never emits `4`; that is a gate-level code); stale iff `age > max` (default 86400); durations `Hh Mm Ss`; millis floor to whole seconds; `0` after flooring is valid (fresh)
 - **Pre-deploy gate**: selftests → coins, sequential, no short-circuit by default, aggregates by max severity; returns highest-severity child code unmodified; skips force `4`. The explorer probe is deliberately not a step: this repository carries no explorer endpoint or payload contract, so a probe here could only be a stub that always passes
 - **Debezium source**: strips `origin_node` from every event via `RemoveField$SPECIFIED`; dropping other nodes' events is not implemented, and `OriginNodePredicate` is not referenced anywhere
-- **JDBC sinks**: `unwrap` (`ExtractNewRecordState`, `delete.handling.mode: drop`) then prefix-stripping `RegexRouter`; upsert for mutable tables, insert-only for `ledger_entries`; the mutable sink additionally drops tombstones (`drop.tombstones: true`) and neither sink sets `delete.enabled` — an `accounts`/`settings` removal travels as a `deleted_at` update and a hard delete does not propagate, while the ledger sink stays insert-only and its DELETE is refused by a trigger, so a delete never reaches or overwrites a ledger row; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
+- **JDBC sinks**: `unwrap` (`ExtractNewRecordState`, `delete.handling.mode: drop`) then one prefix-stripping `RegexRouter` whose regex covers both `fiatgodx.fiatgodx_scan.<table>` and `fiatgodx.<node>.fiatgodx_scan.<table>`; `topics.regex` selects the mutable or ledger tables; upsert for mutable tables, insert-only for `ledger_entries`; the mutable sink additionally drops tombstones (`drop.tombstones: true`) and neither sink sets `delete.enabled` — an `accounts`/`settings` removal travels as a `deleted_at` update and a hard delete does not propagate, while the ledger sink stays insert-only and its DELETE is refused by a trigger, so a delete never reaches or overwrites a ledger row; no DLQ is configured (`errors.tolerance` / `errors.deadletterqueue.topic.name` are not set)
 - **`apply_consumer.py`**: `INSERT IGNORE` for `ledger_entries`, upsert for `accounts`/`settings`; strips `origin_node` and `created_at`; one commit per record; keeps a per-row `(partition, offset)` watermark and skips a record at or below it, so a replayed or reordered update cannot overwrite a newer row — including clearing `deleted_at`. Not runnable as a service as committed: `main()` is a stub, and the consumer loop and retry path exist only as comments
 - **`x10_push.php`**: prepared statements, omits `id`, wraps batches in a transaction with rollback on exception; reads `X10_HOST`/`X10_PORT`/`X10_USER`/`X10_PASSWORD` from the environment and exits `3` (BLOCKED) when one is missing or empty, before it connects; reads a JSON array of `{origin_node, amount, timestamp}` objects from stdin and exits `1` (FAIL), writing nothing, on malformed or invalid input
 - **Tests**: `scripts/test_coins_check.py` (pytest) covers age-source parsing, the exit codes and statuses above, and the floor-to-zero case; `scripts/test_apply_consumer.py` (pytest) covers the stale-record guard, failed-apply behaviour and the unchanged ledger/immutable-column paths, against a fake connection rather than a database; there is no 80-row fixture table in this repository
