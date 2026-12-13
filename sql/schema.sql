@@ -1,7 +1,10 @@
 -- Schema for multi-node MariaDB/Kafka sync
+--
+-- Additive and idempotent: re-running this file on an existing node is the
+-- upgrade path for the tables and triggers it owns.
 
 -- ledger_entries: insert-only, per-node tracking
-CREATE TABLE ledger_entries (
+CREATE TABLE IF NOT EXISTS ledger_entries (
   id BIGINT NOT NULL AUTO_INCREMENT,
   origin_node ENUM('windows', 'linux', 'x10') NOT NULL,
   amount DECIMAL(19,4) NOT NULL,
@@ -12,7 +15,7 @@ CREATE TABLE ledger_entries (
 ) ENGINE=InnoDB;
 
 -- cached_balance: trigger-maintained running balance
-CREATE TABLE cached_balance (
+CREATE TABLE IF NOT EXISTS cached_balance (
   origin_node ENUM('windows', 'linux', 'x10') NOT NULL,
   balance DECIMAL(19,4) NOT NULL DEFAULT 0,
   updated_at DATETIME NOT NULL,
@@ -33,6 +36,9 @@ CREATE TABLE cached_balance (
 -- never had an entry and the amount would be dropped silently, leaving that
 -- origin with no balance at all. The first insert creates the row, later ones
 -- add to it.
+-- Re-running the file replaces the trigger instead of failing on it.
+DROP TRIGGER IF EXISTS balance_after_insert;
+
 CREATE TRIGGER balance_after_insert
 AFTER INSERT ON ledger_entries
 FOR EACH ROW
@@ -68,6 +74,8 @@ ON DUPLICATE KEY UPDATE
 -- This comment is the one place the guard's rationale and those limits are
 -- stated. docs/runbook.md and docs/DATABASE-OPTIONS.md point here rather than
 -- restating them.
+DROP TRIGGER IF EXISTS ledger_entries_no_delete;
+
 CREATE TRIGGER ledger_entries_no_delete
 BEFORE DELETE ON ledger_entries
 FOR EACH ROW
