@@ -6,15 +6,16 @@
     "database.port": 3306,
     "database.user": "scan",
     "database.password": "PLACEHOLDER",
-    "database.database": "fiatgodx_scan",
+    "database.include.list": "fiatgodx_scan",
+    "table.include.list": "fiatgodx_scan.ledger_entries,fiatgodx_scan.cached_balance,fiatgodx_scan.accounts,fiatgodx_scan.settings",
     "database.server.id": "10063",
-    "database.server.name": "fiatgodx",
+    "topic.prefix": "fiatgodx",
     "plugin.name": "mysql",
     "tombstones.on.delete": "false",
     "transforms": "dropOrigin",
     "transforms.dropOrigin.type": "org.apache.kafka.connect.transforms.RemoveField$SPECIFIED",
     "transforms.dropOrigin.spec": "origin_node",
-    "database.history.kafka.bootstrap.servers": "localhost:9072",
-    "database.history.kafka.topic": "schema-changes-fiatgodx"
+    "schema.history.internal.kafka.bootstrap.servers": "localhost:9072",
+    "schema.history.internal.kafka.topic": "schema-changes-fiatgodx"
   }
 }
