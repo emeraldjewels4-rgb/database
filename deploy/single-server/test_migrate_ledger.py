@@ -222,7 +222,7 @@ class MigrateLedgerTest(unittest.TestCase):
         code, out, err = self.run_cli(dump)
         self.assertEqual(code, 1)
         self.assertIn("duplicate ledger id 1", err)
-        self.assertEqual(self.fetch_all("SELECT count(*) FROM cached_balance"), [(0,)])
+        self.assertEqual(self.fetch_all("SELECT count(*) FROM ledger_entries"), [(0,)])
 
     def test_bad_origin_is_rejected(self):
         dump = self.write_dump(MINI_DUMP.replace("(1, 'x10'", "(1, 'solaris'"))
